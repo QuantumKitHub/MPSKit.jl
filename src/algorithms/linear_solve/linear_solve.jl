@@ -54,6 +54,8 @@ $(TYPEDFIELDS)
     tol::Float64 = Defaults.tol
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    miniter::Int = 1
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
     "callback function applied after each iteration, of signature `finalize(iter, x, A, envs) -> x, envs`"
@@ -83,6 +85,8 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
     tol::Float64
     "maximal amount of iterations"
     maxiter::Int
+    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    miniter::Int
     "setting for how much information is displayed"
     verbosity::Int
     "truncated SVD used for the post-update gauge"
@@ -94,12 +98,14 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
 end
 function DMRGSolve2(;
         formulation = Galerkin(), solver = Defaults.alg_linsolve(), tol = Defaults.tol,
-        maxiter = Defaults.maxiter, verbosity = Defaults.verbosity,
+        maxiter = Defaults.maxiter, miniter = 1, verbosity = Defaults.verbosity,
         alg_svd = Defaults.alg_svd(), trunc, finalize = Defaults._finalize,
         backend = Defaults.backend()
     )
     alg_gauge = MatrixAlgebraKit.TruncatedAlgorithm(alg_svd, trunc)
-    return DMRGSolve2(formulation, solver, tol, maxiter, verbosity, alg_gauge, finalize, backend)
+    return DMRGSolve2(
+        formulation, solver, tol, maxiter, miniter, verbosity, alg_gauge, finalize, backend
+    )
 end
 
 # Interface

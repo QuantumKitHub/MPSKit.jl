@@ -140,13 +140,14 @@ function linear_solve!(
         x::AbstractFiniteMPS, A, b, alg::Union{DMRGSolve, DMRGSolve2},
         envs = environments(x, A, x); a₀ = 0, a₁ = 1
     )
+    check_miniter(alg)
     log = IterLog(alg)
     it = IterativeSolver(alg, LinearSolveState(x, A, b, alg, envs, a₀, a₁))
 
     with_verbosity(; alg.verbosity) do
         @log_initialization loginit!(log, it.ϵ)
         for (_, _, ϵ) in Iterators.take(it, alg.maxiter)
-            if sweep_converged(alg, it.state)
+            if sweep_converged(alg, it.state) && it.iter >= alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ)
                 break
             elseif it.iter == alg.maxiter
