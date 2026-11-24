@@ -23,6 +23,9 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations: the algorithm does not stop on convergence before this many iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -67,6 +70,7 @@ function dominant_eigsolve(
         operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments);
         which
     )
+    check_miniter(alg)
     log = IterLog(alg)
     timeroutput = alg.verbosity > 3 ? TimerOutput("VUMPS") : NoTimerOutput()
     iter = 0
@@ -86,7 +90,7 @@ function dominant_eigsolve(
         @log_initialization loginit!(log, ϵ, vumps_objective(mps, operator, envs))
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @info TimerReport(timeroutput) _group = :mpskit_timing
                 @log_convergence logfinish!(log, it.iter, ϵ, vumps_objective(mps, operator, envs))
                 return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)
