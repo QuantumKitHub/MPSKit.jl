@@ -6,7 +6,7 @@ Base.@deprecate(
     approximate(
         ψ, toapprox,
         VOMPS(;
-            alg.tol, alg.maxiter, alg.finalize, alg.verbosity, alg.alg_gauge,
+            alg.tol, alg.maxiter, alg.miniter, alg.finalize, alg.verbosity, alg.alg_gauge,
             alg.alg_environments, alg.backend,
         ),
         envs...; kwargs...
@@ -21,6 +21,7 @@ function approximate(
 end
 
 function _approximate_vomps(mps, toapprox, alg::VOMPS, envs)
+    check_miniter(alg)
     log = IterLog(alg)
     iter = 0
     ϵ = calc_galerkin(mps, toapprox..., envs; alg.backend)
@@ -34,7 +35,7 @@ function _approximate_vomps(mps, toapprox, alg::VOMPS, envs)
         @log_initialization loginit!(log, ϵ)
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ)
                 return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)
             end

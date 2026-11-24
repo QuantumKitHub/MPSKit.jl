@@ -24,6 +24,9 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations: the algorithm does not stop on convergence before this many iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -61,6 +64,7 @@ function dominant_eigsolve(
         which
     )
     @assert which === :LM "VOMPS only supports the LM eigenvalue problem"
+    check_miniter(alg)
     log = IterLog(alg)
     iter = 0
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)
@@ -74,7 +78,7 @@ function dominant_eigsolve(
         @log_initialization loginit!(log, ϵ, leading_eigenvalue(mps, operator, envs))
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ, leading_eigenvalue(mps, operator, envs))
                 return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)
             end
