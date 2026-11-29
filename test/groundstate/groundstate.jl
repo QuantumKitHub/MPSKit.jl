@@ -196,41 +196,18 @@ verbosity_conv = 1
         @test isapprox(E_escape, -8.6824724; atol = 1.0e-4)
     end
 
-    @testset "miniter" begin
+    @testset "miniter $(nameof(typeof(alg)))" for alg in (
+            DMRG(; tol, verbosity = 0), DMRG2(; tol, verbosity = 0, trunc = truncrank(D)),
+        )
         H = force_planar(transverse_field_ising(; g, L))
         ψ₀ = FiniteMPS(randn, ComplexF64, L, ℙ^2, ℙ^D)
-        ψ, envs, = find_groundstate(ψ₀, H, DMRG(; tol, verbosity = 0, maxiter = 50))
-
-        # starting from a converged state, the default stops after a single sweep
-        for alg in (DMRG(; tol, verbosity = 0), DMRG2(; tol, verbosity = 0, trunc = truncrank(D)))
-            _, _, info = find_groundstate(ψ, H, alg)
-            @test info.converged
-            @test info.numiter == 1
+        test_miniter(ψ₀, alg) do ψ, alg
+            return find_groundstate(ψ, H, alg)
         end
 
-        # miniter forces additional sweeps
-        for alg in (
-                DMRG(; tol, verbosity = 0, miniter = 3),
-                DMRG2(; tol, verbosity = 0, miniter = 3, trunc = truncrank(D)),
-            )
-            _, _, info = find_groundstate(ψ, H, alg)
-            @test info.converged
-            @test info.numiter == 3
-        end
-
-        @test_throws ArgumentError find_groundstate(ψ, H, DMRG(; maxiter = 2, miniter = 3))
-        @test_throws ArgumentError find_groundstate(
-            ψ, H, DMRG2(; maxiter = 2, miniter = 3, trunc = truncrank(D))
-        )
-
-        # same for `approximate`
-        for alg in (
-                DMRG(; tol, verbosity = 0, miniter = 5),
-                DMRG2(; tol, verbosity = 0, miniter = 5, trunc = truncrank(D)),
-            )
-            _, _, info = approximate(ψ, (H, ψ), alg)
-            @test info.converged
-            @test info.numiter == 5
+        ψ, = find_groundstate(ψ₀, H, alg)
+        test_miniter(ψ, alg) do ϕ, alg
+            return approximate(ϕ, (H, ψ), alg)
         end
     end
 end
@@ -361,48 +338,28 @@ end
         @test maximum(info.truncation_errors) > 0
     end
 
-    @testset "IDMRG miniter" begin
+    @testset "miniter $(nameof(typeof(alg)))" for alg in (
+            VUMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
+            IDMRG2(; tol, verbosity = 0, trunc = truncrank(D)),
+        )
         H = repeat(H_ref, 2)
         ψ₀ = repeat(InfiniteMPS(ℙ^2, ℙ^D), 2)
-        ψ, = find_groundstate(ψ₀, H, IDMRG(; tol, verbosity = 0, maxiter = 200))
-        trunc = truncrank(D)
-
-        # starting from a converged state, the default stops after a single sweep
-        for alg in (IDMRG(; tol, verbosity = 0), IDMRG2(; tol, verbosity = 0, trunc))
-            _, _, info = find_groundstate(ψ, H, alg)
-            @test info.converged
-            @test info.numiter == 1
+        test_miniter(ψ₀, alg) do ψ, alg
+            return find_groundstate(ψ, H, alg)
         end
+    end
 
-        # miniter forces additional sweeps
-        for alg in (
-                IDMRG(; tol, verbosity = 0, miniter = 5),
-                IDMRG2(; tol, verbosity = 0, miniter = 5, trunc),
-            )
-            _, _, info = find_groundstate(ψ, H, alg)
-            @test info.converged
-            @test info.numiter == 5
-        end
-
-        @test_throws ArgumentError find_groundstate(ψ, H, IDMRG(; maxiter = 2, miniter = 3))
-
-        # same for `approximate`
+    @testset "miniter approximate $(nameof(typeof(alg)))" for alg in (
+            VOMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
+        )
+        H = repeat(H_ref, 2)
+        ψ, = find_groundstate(repeat(InfiniteMPS(ℙ^2, ℙ^D), 2), H, VUMPS(; tol, verbosity = 0))
         W = MPSKit.DenseMPO(
             make_time_mpo(H, 1.0e-3, TaylorCluster(; N = 3, compression = true, extension = true))
         )
-        _, _, info = approximate(ψ, (W, ψ), IDMRG(; tol, verbosity = 0, miniter = 5))
-        @test info.converged
-        @test info.numiter == 5
-
-        # and for `leading_boundary`; restarting from a converged boundary state can take a
-        # seed-dependent number of sweeps here, so only the lower bound is deterministic
-        mpo = force_planar(classical_ising())
-        ψb, = leading_boundary(
-            InfiniteMPS([ℙ^2], [ℙ^D]), mpo, IDMRG(; tol = 1.0e-4, verbosity = 0, maxiter = 200)
-        )
-        _, _, info = leading_boundary(ψb, mpo, IDMRG(; tol = 1.0e-4, verbosity = 0, miniter = 10))
-        @test info.converged
-        @test info.numiter >= 10
+        test_miniter(ψ, alg) do ϕ, alg
+            return approximate(ϕ, (W, ψ), alg)
+        end
     end
 
     # Regression: IDMRG2 used to error on a non-abelian (SU2) unit cell due to a space mismatch.
@@ -629,6 +586,17 @@ end
             ψ, envs = leading_boundary(ψ, mpo, alg)
             @test dim(space(ψ.AL[1, 1], 1)) == dim(space(ψ₀.AL[1, 1], 1)) + (D1 - D)
             @test expectation_value(ψ, mpo, envs) ≈ 2.5337 atol = 1.0e-3
+        end
+    end
+
+    # IDMRG stops on `bond_change`, which at the critical point needs a few sweeps to settle after
+    # a restart, so use the gapped β = 0 model here
+    @testset "miniter $(nameof(typeof(alg)))" for alg in (
+            VUMPS(; tol, verbosity = 0), VOMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
+        )
+        mpo₀ = force_planar(classical_ising(; β = 0.0))
+        test_miniter(InfiniteMPS([ℙ^2], [ℙ^D]), alg) do ψ, alg
+            return leading_boundary(ψ, mpo₀, alg)
         end
     end
 

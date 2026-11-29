@@ -57,6 +57,15 @@ end
         @test rel_residual(H, x, gs, z, -1) < 1.0e-5
     end
 
+    @testset "miniter $(nameof(typeof(alg)))" for alg in (
+            DMRGSolve(; tol = 1.0e-10, verbosity = 0),
+            DMRGSolve2(; tol = 1.0e-10, verbosity = 0, trunc = truncrank(16)),
+        )
+        test_miniter(complex(copy(gs)), alg) do x, alg
+            return linear_solve(x, H, gs, alg; a₀ = z, a₁ = -1)
+        end
+    end
+
     @testset "matches propagator (correction vector)" begin
         alg_ls = DMRGSolve(; solver = GMRES(; tol = 1.0e-12), tol = 1.0e-10, verbosity = 0)
         x, = linear_solve(complex(copy(gs)), H, gs, alg_ls; a₀ = z, a₁ = -1)
