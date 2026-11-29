@@ -157,8 +157,10 @@ function promote_to_shift(x::AbstractMPS, a₀, a₁)
 end
 
 # a loose two-site pass to grow the bond dimension (if `trunc` is given), then a single-site polish
-function linear_solve_algorithm(; solver, tol, maxiter, verbosity, trunc, backend = Defaults.backend())
-    alg = DMRGSolve(; solver, tol, maxiter, verbosity, backend)
+function linear_solve_algorithm(;
+        solver, tol, maxiter, miniter = 1, verbosity, trunc, backend = Defaults.backend()
+    )
+    alg = DMRGSolve(; solver, tol, maxiter, miniter, verbosity, backend)
     isnothing(trunc) && return alg
     return DMRGSolve2(;
         solver, tol = min(1.0e-2, 100tol), maxiter, verbosity, trunc, backend

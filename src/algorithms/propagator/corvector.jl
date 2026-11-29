@@ -83,6 +83,8 @@ Used as the `algorithm` argument of [`propagator`](@ref).
     tol::Float64 = Defaults.tol
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    miniter::Int = 1
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
     "if supplied, a truncated two-site sweep ([`DMRGSolve2`](@ref)) is prepended to adapt the bond dimension"
@@ -150,7 +152,9 @@ function propagator(
     x = promote_to_shift(copy(init), a₀, a₁)
     envs = environments(x, H, x)
     A, Aenvs = propagator_operator(alg.flavour, H, x, envs, z)
-    sweep = linear_solve_algorithm(; alg.solver, alg.tol, alg.maxiter, alg.verbosity, alg.trunc, alg.backend)
+    sweep = linear_solve_algorithm(;
+        alg.solver, alg.tol, alg.maxiter, alg.miniter, alg.verbosity, alg.trunc, alg.backend
+    )
     x, = linear_solve!(x, A, ψ₀, sweep, Aenvs; a₀, a₁)
     return propagator_value(alg.flavour, x, ψ₀, z, H, envs), x
 end
