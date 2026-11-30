@@ -13,7 +13,6 @@ using Combinatorics: permutations
 using TensorKitTensors.SpinOperators: S_x, S_y, S_z, S_x_S_x, S_y_S_y, S_z_S_z, S_exchange, S_plus_S_min, S_min_S_plus
 using TensorKitTensors.FermionOperators: f_plus_f_min, f_min_f_plus, f_plus_f_plus, f_min_f_min, f_num, f_hopping
 using Random: shuffle
-using Test: @test, @test_throws
 
 # exports
 export S_x, S_y, S_z
@@ -29,7 +28,6 @@ export SCHEDULERS, with_scheduler
 export PSPACES_TRIPLE, VSPACES_TRIPLE
 export MPS_TEST_SPACES
 export perm_mpo, product_mps
-export test_miniter
 
 # using TensorOperations
 
@@ -339,23 +337,6 @@ function bad_initial_state(H, L; T = ComplexF64, n_states = 20, n_fixed = 3)
 
         return normalize!(FiniteMPS(T, fill(physd, L), Vs))
     end
-end
-
-# function for testing miniter field in iterative solvers
-function test_miniter(solve, x₀, alg; miniter = 5)
-    x, = solve(x₀, alg)
-
-    # restart from a converged result, with miniter = 1 by default
-    _, _, info = solve(x, alg)
-    @test info.converged
-    @test info.numiter == 1
-
-    _, _, info = solve(x, MPSKit.setproperties(alg; miniter))
-    @test info.converged
-    @test info.numiter == miniter
-
-    @test_throws ArgumentError solve(x, MPSKit.setproperties(alg; miniter = 3, maxiter = 2))
-    return nothing
 end
 
 # functions for multiline tests

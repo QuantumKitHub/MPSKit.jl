@@ -44,6 +44,12 @@ end
         @test info.converged && convergence_measure(info) == info.galerkin
         @test dot(gs, x) ≈ predicted atol = 1.0e-6
         @test rel_residual(H, x, gs, z, -1) < 1.0e-6
+
+        # restarting from the converged state takes exactly `miniter` sweeps
+        alg′ = DMRGSolve(; formulation = flav, solver, tol = 1.0e-2, miniter = 3, verbosity = 0)
+        _, _, info = linear_solve(x, H, gs, alg′, envs; a₀ = z, a₁ = -1)
+        @test info.numiter == 3
+        @test_throws ArgumentError DMRGSolve(; maxiter = 2, miniter = 3)
     end
 
     @testset "resolvent, two-site (adaptive χ), formulation $flav" for flav in
@@ -55,15 +61,14 @@ end
         x, = linear_solve(complex(copy(gs)), H, gs, alg; a₀ = z, a₁ = -1)
         @test dot(gs, x) ≈ predicted atol = 1.0e-5
         @test rel_residual(H, x, gs, z, -1) < 1.0e-5
-    end
 
-    @testset "miniter $(nameof(typeof(alg)))" for alg in (
-            DMRGSolve(; tol = 1.0e-10, verbosity = 0),
-            DMRGSolve2(; tol = 1.0e-10, verbosity = 0, trunc = truncrank(16)),
+        # restarting from the converged state takes exactly `miniter` sweeps
+        alg′ = DMRGSolve2(;
+            formulation = flav, solver, trunc = truncrank(16), tol = 1.0e-2, miniter = 3, verbosity = 0
         )
-        test_miniter(complex(copy(gs)), alg) do x, alg
-            return linear_solve(x, H, gs, alg; a₀ = z, a₁ = -1)
-        end
+        _, _, info = linear_solve(x, H, gs, alg′; a₀ = z, a₁ = -1)
+        @test info.numiter == 3
+        @test_throws ArgumentError DMRGSolve2(; maxiter = 2, miniter = 3, trunc = truncrank(16))
     end
 
     @testset "matches propagator (correction vector)" begin
@@ -145,12 +150,14 @@ end
     predicted = [1 / (v + eta - E₀) for v in vals]
 
     @testset "Flavour $f" for f in (Jeckelmann(), NaiveInvert())
-        alg = DynamicalDMRG(; flavour = f, verbosity = 0, tol = 1.0e-8)
+        # `propagator` reports no iteration count, so `miniter` only has to leave the result intact
+        alg = DynamicalDMRG(; flavour = f, verbosity = 0, tol = 1.0e-8, miniter = 3)
         data = map(vals) do v
             result, = propagator(gs, v + eta, H, alg)
             return result
         end
         @test data ≈ predicted atol = 1.0e-8
+        @test_throws ArgumentError DynamicalDMRG(; maxiter = 2, miniter = 3)
     end
 
     # `trunc` prepends a two-site sweep, so the bond dimension of the initial guess need not

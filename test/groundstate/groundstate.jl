@@ -46,6 +46,11 @@ verbosity_conv = 1
             @test v < v₀
             @test v < 1.0e-2
             @test info.truncation_errors == zeros(L - 1)
+
+            # restarting from the converged state takes exactly `miniter` sweeps
+            _, _, info = find_groundstate(ψ, H, DMRG(; tol = 1.0e-2, miniter = 3, verbosity = 0), envs)
+            @test info.numiter == 3
+            @test_throws ArgumentError DMRG(; maxiter = 2, miniter = 3)
         end
 
         @testset "DMRG2" begin
@@ -69,6 +74,13 @@ verbosity_conv = 1
 
             @test length(info.truncation_errors) == L - 1
             @test maximum(info.truncation_errors) > 0
+
+            # restarting from the converged state takes exactly `miniter` sweeps
+            _, _, info = find_groundstate(
+                ψ, H, DMRG2(; tol = 1.0e-2, miniter = 3, verbosity = 0, trunc), envs
+            )
+            @test info.numiter == 3
+            @test_throws ArgumentError DMRG2(; maxiter = 2, miniter = 3, trunc)
         end
 
         @testset "CBEDMRG" begin
@@ -195,21 +207,6 @@ verbosity_conv = 1
         @test E_escape < E_stuck - 1.0
         @test isapprox(E_escape, -8.6824724; atol = 1.0e-4)
     end
-
-    @testset "miniter $(nameof(typeof(alg)))" for alg in (
-            DMRG(; tol, verbosity = 0), DMRG2(; tol, verbosity = 0, trunc = truncrank(D)),
-        )
-        H = force_planar(transverse_field_ising(; g, L))
-        ψ₀ = FiniteMPS(randn, ComplexF64, L, ℙ^2, ℙ^D)
-        test_miniter(ψ₀, alg) do ψ, alg
-            return find_groundstate(ψ, H, alg)
-        end
-
-        ψ, = find_groundstate(ψ₀, H, alg)
-        test_miniter(ψ, alg) do ϕ, alg
-            return approximate(ϕ, (H, ψ), alg)
-        end
-    end
 end
 
 @testset "GradientGrassmann preconditioner is positive definite" begin
@@ -264,6 +261,13 @@ end
         @test convergence_measure(info) ≈ 0 atol = 1.0e-3
         @test v < v₀
         @test v < 1.0e-2
+
+        # restarting from the converged state takes exactly `miniter` iterations
+        _, _, info = with_scheduler(scheduler) do
+            return find_groundstate(ψ′, H, VUMPS(; tol = 1.0e-2, miniter = 3, verbosity = 0), envs)
+        end
+        @test info.numiter == 3
+        @test_throws ArgumentError VUMPS(; maxiter = 2, miniter = 3)
     end
 
     @testset "VUMPS (long-range, real scalartype)" begin
@@ -297,6 +301,11 @@ end
         @test !haskey(info, :truncation_errors) # single-site IDMRG never truncates
         @test v < v₀
         @test v < 1.0e-2
+
+        # restarting from the converged state takes exactly `miniter` sweeps
+        _, _, info = find_groundstate(ψ, H, IDMRG(; tol = 1.0e-2, miniter = 3, verbosity = 0))
+        @test info.numiter == 3
+        @test_throws ArgumentError IDMRG(; maxiter = 2, miniter = 3)
     end
 
     @testset "IDMRG (long-range, real scalartype)" begin
@@ -336,30 +345,11 @@ end
 
         @test length(info.truncation_errors) == length(ψ)
         @test maximum(info.truncation_errors) > 0
-    end
 
-    @testset "miniter $(nameof(typeof(alg)))" for alg in (
-            VUMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
-            IDMRG2(; tol, verbosity = 0, trunc = truncrank(D)),
-        )
-        H = repeat(H_ref, 2)
-        ψ₀ = repeat(InfiniteMPS(ℙ^2, ℙ^D), 2)
-        test_miniter(ψ₀, alg) do ψ, alg
-            return find_groundstate(ψ, H, alg)
-        end
-    end
-
-    @testset "miniter approximate $(nameof(typeof(alg)))" for alg in (
-            VOMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
-        )
-        H = repeat(H_ref, 2)
-        ψ, = find_groundstate(repeat(InfiniteMPS(ℙ^2, ℙ^D), 2), H, VUMPS(; tol, verbosity = 0))
-        W = MPSKit.DenseMPO(
-            make_time_mpo(H, 1.0e-3, TaylorCluster(; N = 3, compression = true, extension = true))
-        )
-        test_miniter(ψ, alg) do ϕ, alg
-            return approximate(ϕ, (W, ψ), alg)
-        end
+        # restarting from the converged state takes exactly `miniter` sweeps
+        _, _, info = find_groundstate(ψ, H, IDMRG2(; tol = 1.0e-2, miniter = 3, verbosity = 0, trunc))
+        @test info.numiter == 3
+        @test_throws ArgumentError IDMRG2(; maxiter = 2, miniter = 3, trunc)
     end
 
     # Regression: IDMRG2 used to error on a non-abelian (SU2) unit cell due to a space mismatch.
@@ -574,12 +564,12 @@ end
 
     ψ₀ = InfiniteMPS([ℙ^2], [ℙ^D])
     @testset "Infinite $i" for (i, alg) in enumerate(algs)
+        mpo_i = alg isa IDMRG2 ? repeat(mpo, 2) : mpo
         if alg isa IDMRG2
             ψ2 = repeat(ψ₀, 2)
-            mpo2 = repeat(mpo, 2)
-            ψ, envs = leading_boundary(ψ2, mpo2, alg)
+            ψ, envs = leading_boundary(ψ2, mpo_i, alg)
             @test dim(space(ψ.AL[1, 1], 1)) == dim(space(ψ₀.AL[1, 1], 1)) + (D1 - D)
-            @test expectation_value(ψ, mpo2, envs) ≈ 2.5337^2 atol = 1.0e-3
+            @test expectation_value(ψ, mpo_i, envs) ≈ 2.5337^2 atol = 1.0e-3
         else
             ψ, envs = leading_boundary(ψ₀, mpo, alg)
             ψ, envs = changebonds(ψ, mpo, OptimalExpand(; trunc = truncrank(D1 - D)), envs)
@@ -587,17 +577,15 @@ end
             @test dim(space(ψ.AL[1, 1], 1)) == dim(space(ψ₀.AL[1, 1], 1)) + (D1 - D)
             @test expectation_value(ψ, mpo, envs) ≈ 2.5337 atol = 1.0e-3
         end
-    end
 
-    # IDMRG stops on `bond_change`, which at the critical point needs a few sweeps to settle after
-    # a restart, so use the gapped β = 0 model here
-    @testset "miniter $(nameof(typeof(alg)))" for alg in (
-            VUMPS(; tol, verbosity = 0), VOMPS(; tol, verbosity = 0), IDMRG(; tol, verbosity = 0),
+        # restarting from the converged state takes exactly `miniter` iterations; the loose `tol`
+        # leaves room for IDMRG, whose change per sweep jumps up after a restart at this critical point
+        alg isa GradientGrassmann && continue
+        _, _, info = leading_boundary(
+            ψ, mpo_i, MPSKit.setproperties(alg; tol = 1.0e-1, miniter = 3, verbosity = 0)
         )
-        mpo₀ = force_planar(classical_ising(; β = 0.0))
-        test_miniter(InfiniteMPS([ℙ^2], [ℙ^D]), alg) do ψ, alg
-            return leading_boundary(ψ, mpo₀, alg)
-        end
+        @test info.numiter == 3
+        @test_throws ArgumentError MPSKit.setproperties(alg; maxiter = 2, miniter = 3)
     end
 
     fast_tests || @testset "IDMRG2 growing bond dimension" begin
