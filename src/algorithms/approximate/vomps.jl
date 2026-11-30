@@ -21,7 +21,6 @@ function approximate(
 end
 
 function _approximate_vomps(mps, toapprox, alg::VOMPS, envs)
-    check_miniter(alg)
     log = IterLog(alg)
     iter = 0
     ϵ = calc_galerkin(mps, toapprox..., envs; alg.backend)

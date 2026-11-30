@@ -62,6 +62,15 @@ $(TYPEDFIELDS)
     finalize::F = Defaults._finalize
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function DMRGSolve(
+            formulation::L, solver::S, tol, maxiter, miniter, verbosity, finalize::F, backend::B
+        ) where {L <: LinsolveFormulation, S, F, B}
+        check_miniter(maxiter, miniter)
+        return new{L, S, F, B}(
+            formulation, solver, tol, maxiter, miniter, verbosity, finalize, backend
+        )
+    end
 end
 
 """
@@ -95,6 +104,16 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
     finalize::F
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRGSolve2(
+            formulation::L, solver::S, tol, maxiter, miniter, verbosity, alg_gauge::G,
+            finalize::F, backend::B
+        ) where {L <: LinsolveFormulation, S, G, F, B}
+        check_miniter(maxiter, miniter)
+        return new{L, S, G, F, B}(
+            formulation, solver, tol, maxiter, miniter, verbosity, alg_gauge, finalize, backend
+        )
+    end
 end
 function DMRGSolve2(;
         formulation = Galerkin(), solver = Defaults.alg_linsolve(), tol = Defaults.tol,

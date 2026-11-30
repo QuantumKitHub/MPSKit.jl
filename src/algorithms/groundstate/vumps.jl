@@ -43,6 +43,17 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function VUMPS(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize::F, backend::B
+        ) where {F, B}
+        check_miniter(maxiter, miniter)
+        return new{F, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize, backend
+        )
+    end
 end
 
 # Internal state of the VUMPS algorithm
@@ -70,7 +81,6 @@ function dominant_eigsolve(
         operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments);
         which
     )
-    check_miniter(alg)
     log = IterLog(alg)
     timeroutput = alg.verbosity > 3 ? TimerOutput("VUMPS") : NoTimerOutput()
     iter = 0

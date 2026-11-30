@@ -20,10 +20,10 @@ end
 
 Base.iterate(it::IterativeSolver) = iterate(it, it.state)
 
-# enforce miniter ≤ maxiter
-function check_miniter(alg)
-    alg.miniter <= alg.maxiter ||
-        throw(ArgumentError("`miniter = $(alg.miniter)` exceeds `maxiter = $(alg.maxiter)`"))
+# enforce miniter ≤ maxiter, called from the inner constructors
+function check_miniter(maxiter, miniter)
+    miniter <= maxiter ||
+        throw(ArgumentError("`miniter = $miniter` exceeds `maxiter = $maxiter`"))
     return nothing
 end
 

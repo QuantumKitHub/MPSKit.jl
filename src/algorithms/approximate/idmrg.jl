@@ -4,7 +4,6 @@ function approximate!(
     )
     allocator = default_allocator(ψ, SerialScheduler())
     alg isa IDMRG2 && width(ψ) < 2 && throw(ArgumentError("unit cell should be >= 2"))
-    check_miniter(alg)
     log = IterLog(alg)
     ϵ_truncs = alg isa IDMRG2 ?
         PeriodicMatrix(zeros(real(scalartype(ψ)), length(ψ), width(ψ))) : nothing

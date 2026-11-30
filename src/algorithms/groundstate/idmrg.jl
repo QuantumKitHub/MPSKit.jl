@@ -32,6 +32,13 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, backend::B
+        ) where {A, B}
+        check_miniter(maxiter, miniter)
+        return new{A, B}(tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, backend)
+    end
 end
 
 """
@@ -74,6 +81,16 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG2(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, alg_svd::S, trunc,
+            backend::B
+        ) where {A, S, B}
+        check_miniter(maxiter, miniter)
+        return new{A, S, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_svd, trunc, backend
+        )
+    end
 end
 
 # Internal state of the IDMRG/IDMRG2 algorithms
@@ -104,7 +121,6 @@ end
 
 function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_type <: Union{<:IDMRG, <:IDMRG2}}
     (length(mps) ≤ 1 && alg isa IDMRG2) && throw(ArgumentError("unit cell should be >= 2"))
-    check_miniter(alg)
     name = alg isa IDMRG ? "IDMRG" : "IDMRG2"
     log = IterLog(alg)
     timeroutput = alg.verbosity > 3 ? TimerOutput(name) : NoTimerOutput()

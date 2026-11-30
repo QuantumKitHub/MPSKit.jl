@@ -140,7 +140,6 @@ function linear_solve!(
         x::AbstractFiniteMPS, A, b, alg::Union{DMRGSolve, DMRGSolve2},
         envs = environments(x, A, x); a₀ = 0, a₁ = 1
     )
-    check_miniter(alg)
     log = IterLog(alg)
     it = IterativeSolver(alg, LinearSolveState(x, A, b, alg, envs, a₀, a₁))
 

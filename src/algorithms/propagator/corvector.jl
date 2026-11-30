@@ -91,6 +91,15 @@ Used as the `algorithm` argument of [`propagator`](@ref).
     trunc::T = nothing
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function DynamicalDMRG(
+            flavour::F, solver::S, tol, maxiter, miniter, verbosity, trunc::T, backend::B
+        ) where {F <: DDMRG_Flavour, S, T, B}
+        check_miniter(maxiter, miniter)
+        return new{F, S, T, B}(
+            flavour, solver, tol, maxiter, miniter, verbosity, trunc, backend
+        )
+    end
 end
 
 # `Jeckelmann` solves `((ω - H)² + η²)·x = -η|ψ₀⟩`, rescaled by `-1/η` so that `b = |ψ₀⟩`

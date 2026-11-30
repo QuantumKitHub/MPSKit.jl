@@ -41,6 +41,15 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function VOMPS(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize::F, backend::B
+        ) where {F, B}
+        check_miniter(maxiter, miniter)
+        return new{F, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize, backend
+        )
+    end
 end
 
 # Internal state of the VOMPS algorithm
@@ -64,7 +73,6 @@ function dominant_eigsolve(
         which
     )
     @assert which === :LM "VOMPS only supports the LM eigenvalue problem"
-    check_miniter(alg)
     log = IterLog(alg)
     iter = 0
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)

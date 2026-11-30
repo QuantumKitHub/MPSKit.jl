@@ -88,6 +88,16 @@ struct DMRG{A, F, E, G, B} <: Algorithm
 
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRG(
+            tol, maxiter, miniter, verbosity, alg_eigsolve::A, finalize::F, alg_expand::E,
+            alg_gauge::G, backend::B
+        ) where {A, F, E, G, B}
+        check_miniter(maxiter, miniter)
+        return new{A, F, E, G, B}(
+            tol, maxiter, miniter, verbosity, alg_eigsolve, finalize, alg_expand, alg_gauge, backend
+        )
+    end
 end
 function DMRG(;
         tol = Defaults.tol, maxiter = Defaults.maxiter, miniter = 1, alg_eigsolve = (;),
@@ -220,6 +230,15 @@ struct DMRG2{A, G, F, B} <: Algorithm
 
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRG2(
+            tol, maxiter, miniter, verbosity, alg_eigsolve::A, alg_gauge::G, finalize::F, backend::B
+        ) where {A, G, F, B}
+        check_miniter(maxiter, miniter)
+        return new{A, G, F, B}(
+            tol, maxiter, miniter, verbosity, alg_eigsolve, alg_gauge, finalize, backend
+        )
+    end
 end
 # TODO: find better default truncation
 function DMRG2(;
@@ -377,7 +396,6 @@ sweep_converged(alg, state::DMRGState) =
 function find_groundstate_sweep!(
         ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs, allocator, timeroutput
     )
-    check_miniter(alg)
     log = IterLog(alg)
     it = IterativeSolver(alg, DMRGState(ψ, H, alg, envs, allocator, timeroutput))
 
