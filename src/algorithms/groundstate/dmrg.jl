@@ -66,7 +66,7 @@ struct DMRG{A, F, E, G, B} <: Algorithm
     "maximal amount of iterations"
     maxiter::Int
 
-    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    "minimal amount of iterations"
     miniter::Int
 
     "setting for how much information is displayed"
@@ -203,7 +203,7 @@ struct DMRG2{A, G, F, B} <: Algorithm
     "maximal amount of iterations"
     maxiter::Int
 
-    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    "minimal amount of iterations"
     miniter::Int
 
     "setting for how much information is displayed"

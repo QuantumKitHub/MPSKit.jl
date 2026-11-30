@@ -54,7 +54,7 @@ $(TYPEDFIELDS)
     tol::Float64 = Defaults.tol
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
-    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    "minimal amount of iterations"
     miniter::Int = 1
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
@@ -85,7 +85,7 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
     tol::Float64
     "maximal amount of iterations"
     maxiter::Int
-    "minimal amount of iterations: the algorithm does not stop on convergence before this many sweeps"
+    "minimal amount of iterations"
     miniter::Int
     "setting for how much information is displayed"
     verbosity::Int

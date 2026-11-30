@@ -23,7 +23,7 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
-    "minimal amount of iterations: the algorithm does not stop on convergence before this many iterations"
+    "minimal amount of iterations"
     miniter::Int = 1
 
     "setting for how much information is displayed"
