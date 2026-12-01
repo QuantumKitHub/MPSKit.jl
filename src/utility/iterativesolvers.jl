@@ -20,10 +20,15 @@ end
 
 Base.iterate(it::IterativeSolver) = iterate(it, it.state)
 
-# enforce miniter ≤ maxiter, called from the inner constructors
+# argument checks, called from the inner constructors
 function check_miniter(maxiter, miniter)
-    miniter <= maxiter ||
-        throw(ArgumentError("`miniter = $miniter` exceeds `maxiter = $maxiter`"))
+    1 <= miniter <= maxiter ||
+        throw(ArgumentError("`miniter = $miniter` should satisfy `1 ≤ miniter ≤ maxiter = $maxiter`"))
+    return nothing
+end
+function check_tol(tol)
+    0 <= tol && isfinite(tol) ||
+        throw(ArgumentError("`tol = $tol` should be finite and non-negative"))
     return nothing
 end
 

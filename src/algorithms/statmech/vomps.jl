@@ -46,6 +46,7 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
             tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize::F, backend::B
         ) where {F, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{F, B}(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize, backend
         )

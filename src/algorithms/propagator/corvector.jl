@@ -96,6 +96,7 @@ Used as the `algorithm` argument of [`propagator`](@ref).
             flavour::F, solver::S, tol, maxiter, miniter, verbosity, trunc::T, backend::B
         ) where {F <: DDMRG_Flavour, S, T, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{F, S, T, B}(
             flavour, solver, tol, maxiter, miniter, verbosity, trunc, backend
         )

@@ -37,6 +37,7 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, backend::B
         ) where {A, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{A, B}(tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, backend)
     end
 end
@@ -87,6 +88,7 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
             backend::B
         ) where {A, S, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{A, S, B}(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_svd, trunc, backend
         )

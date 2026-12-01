@@ -67,6 +67,7 @@ $(TYPEDFIELDS)
             formulation::L, solver::S, tol, maxiter, miniter, verbosity, finalize::F, backend::B
         ) where {L <: LinsolveFormulation, S, F, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{L, S, F, B}(
             formulation, solver, tol, maxiter, miniter, verbosity, finalize, backend
         )
@@ -110,6 +111,7 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
             finalize::F, backend::B
         ) where {L <: LinsolveFormulation, S, G, F, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{L, S, G, F, B}(
             formulation, solver, tol, maxiter, miniter, verbosity, alg_gauge, finalize, backend
         )

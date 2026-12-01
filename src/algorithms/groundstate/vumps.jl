@@ -49,6 +49,7 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
             finalize::F, backend::B
         ) where {F, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{F, B}(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
             finalize, backend

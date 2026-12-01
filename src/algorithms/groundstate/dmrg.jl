@@ -94,6 +94,7 @@ struct DMRG{A, F, E, G, B} <: Algorithm
             alg_gauge::G, backend::B
         ) where {A, F, E, G, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{A, F, E, G, B}(
             tol, maxiter, miniter, verbosity, alg_eigsolve, finalize, alg_expand, alg_gauge, backend
         )
@@ -235,6 +236,7 @@ struct DMRG2{A, G, F, B} <: Algorithm
             tol, maxiter, miniter, verbosity, alg_eigsolve::A, alg_gauge::G, finalize::F, backend::B
         ) where {A, G, F, B}
         check_miniter(maxiter, miniter)
+        check_tol(tol)
         return new{A, G, F, B}(
             tol, maxiter, miniter, verbosity, alg_eigsolve, alg_gauge, finalize, backend
         )
