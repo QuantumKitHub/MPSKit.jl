@@ -83,12 +83,24 @@ Used as the `algorithm` argument of [`propagator`](@ref).
     tol::Float64 = Defaults.tol
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+    "minimal amount of iterations"
+    miniter::Int = 1
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
     "if supplied, a truncated two-site sweep ([`DMRGSolve2`](@ref)) is prepended to adapt the bond dimension"
     trunc::T = nothing
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function DynamicalDMRG(
+            flavour::F, solver::S, tol, maxiter, miniter, verbosity, trunc::T, backend::B
+        ) where {F <: DDMRG_Flavour, S, T, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{F, S, T, B}(
+            flavour, solver, tol, maxiter, miniter, verbosity, trunc, backend
+        )
+    end
 end
 
 # `Jeckelmann` solves `((ω - H)² + η²)·x = -η|ψ₀⟩`, rescaled by `-1/η` so that `b = |ψ₀⟩`
@@ -150,7 +162,9 @@ function propagator(
     x = promote_to_shift(copy(init), a₀, a₁)
     envs = environments(x, H, x)
     A, Aenvs = propagator_operator(alg.flavour, H, x, envs, z)
-    sweep = linear_solve_algorithm(; alg.solver, alg.tol, alg.maxiter, alg.verbosity, alg.trunc, alg.backend)
+    sweep = linear_solve_algorithm(;
+        alg.solver, alg.tol, alg.maxiter, alg.miniter, alg.verbosity, alg.trunc, alg.backend
+    )
     x, = linear_solve!(x, A, ψ₀, sweep, Aenvs; a₀, a₁)
     return propagator_value(alg.flavour, x, ψ₀, z, H, envs), x
 end

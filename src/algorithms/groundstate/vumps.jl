@@ -23,6 +23,9 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -40,6 +43,18 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function VUMPS(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize::F, backend::B
+        ) where {F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{F, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize, backend
+        )
+    end
 end
 
 # Internal state of the VUMPS algorithm
@@ -86,7 +101,7 @@ function dominant_eigsolve(
         @log_initialization loginit!(log, ϵ, vumps_objective(mps, operator, envs))
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @info TimerReport(timeroutput) _group = :mpskit_timing
                 @log_convergence logfinish!(log, it.iter, ϵ, vumps_objective(mps, operator, envs))
                 return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)

@@ -46,6 +46,11 @@ verbosity_conv = 1
             @test v < v₀
             @test v < 1.0e-2
             @test info.truncation_errors == zeros(L - 1)
+
+            # restarting from the converged state takes exactly `miniter` sweeps
+            _, _, info = find_groundstate(ψ, H, DMRG(; tol = 1.0e-2, miniter = 3, verbosity = 0), envs)
+            @test info.numiter == 3
+            @test_throws ArgumentError DMRG(; maxiter = 2, miniter = 3)
         end
 
         @testset "DMRG2" begin
@@ -69,6 +74,13 @@ verbosity_conv = 1
 
             @test length(info.truncation_errors) == L - 1
             @test maximum(info.truncation_errors) > 0
+
+            # restarting from the converged state takes exactly `miniter` sweeps
+            _, _, info = find_groundstate(
+                ψ, H, DMRG2(; tol = 1.0e-2, miniter = 3, verbosity = 0, trunc), envs
+            )
+            @test info.numiter == 3
+            @test_throws ArgumentError DMRG2(; maxiter = 2, miniter = 3, trunc)
         end
 
         @testset "CBEDMRG" begin
@@ -249,6 +261,13 @@ end
         @test convergence_measure(info) ≈ 0 atol = 1.0e-3
         @test v < v₀
         @test v < 1.0e-2
+
+        # restarting from the converged state takes exactly `miniter` iterations
+        _, _, info = with_scheduler(scheduler) do
+            return find_groundstate(ψ′, H, VUMPS(; tol = 1.0e-2, miniter = 3, verbosity = 0), envs)
+        end
+        @test info.numiter == 3
+        @test_throws ArgumentError VUMPS(; maxiter = 2, miniter = 3)
     end
 
     @testset "VUMPS (long-range, real scalartype)" begin
@@ -282,6 +301,11 @@ end
         @test !haskey(info, :truncation_errors) # single-site IDMRG never truncates
         @test v < v₀
         @test v < 1.0e-2
+
+        # restarting from the converged state takes exactly `miniter` sweeps
+        _, _, info = find_groundstate(ψ, H, IDMRG(; tol = 1.0e-2, miniter = 3, verbosity = 0))
+        @test info.numiter == 3
+        @test_throws ArgumentError IDMRG(; maxiter = 2, miniter = 3)
     end
 
     @testset "IDMRG (long-range, real scalartype)" begin
@@ -321,6 +345,11 @@ end
 
         @test length(info.truncation_errors) == length(ψ)
         @test maximum(info.truncation_errors) > 0
+
+        # restarting from the converged state takes exactly `miniter` sweeps
+        _, _, info = find_groundstate(ψ, H, IDMRG2(; tol = 1.0e-2, miniter = 3, verbosity = 0, trunc))
+        @test info.numiter == 3
+        @test_throws ArgumentError IDMRG2(; maxiter = 2, miniter = 3, trunc)
     end
 
     # Regression: IDMRG2 used to error on a non-abelian (SU2) unit cell due to a space mismatch.
@@ -535,12 +564,12 @@ end
 
     ψ₀ = InfiniteMPS([ℙ^2], [ℙ^D])
     @testset "Infinite $i" for (i, alg) in enumerate(algs)
+        mpo_i = alg isa IDMRG2 ? repeat(mpo, 2) : mpo
         if alg isa IDMRG2
             ψ2 = repeat(ψ₀, 2)
-            mpo2 = repeat(mpo, 2)
-            ψ, envs = leading_boundary(ψ2, mpo2, alg)
+            ψ, envs = leading_boundary(ψ2, mpo_i, alg)
             @test dim(space(ψ.AL[1, 1], 1)) == dim(space(ψ₀.AL[1, 1], 1)) + (D1 - D)
-            @test expectation_value(ψ, mpo2, envs) ≈ 2.5337^2 atol = 1.0e-3
+            @test expectation_value(ψ, mpo_i, envs) ≈ 2.5337^2 atol = 1.0e-3
         else
             ψ, envs = leading_boundary(ψ₀, mpo, alg)
             ψ, envs = changebonds(ψ, mpo, OptimalExpand(; trunc = truncrank(D1 - D)), envs)
@@ -548,6 +577,15 @@ end
             @test dim(space(ψ.AL[1, 1], 1)) == dim(space(ψ₀.AL[1, 1], 1)) + (D1 - D)
             @test expectation_value(ψ, mpo, envs) ≈ 2.5337 atol = 1.0e-3
         end
+
+        # restarting from the converged state takes exactly `miniter` iterations; the loose `tol`
+        # leaves room for IDMRG, whose change per sweep jumps up after a restart at this critical point
+        alg isa GradientGrassmann && continue
+        _, _, info = leading_boundary(
+            ψ, mpo_i, MPSKit.setproperties(alg; tol = 1.0e-1, miniter = 3, verbosity = 0)
+        )
+        @test info.numiter == 3
+        @test_throws ArgumentError MPSKit.setproperties(alg; maxiter = 2, miniter = 3)
     end
 
     fast_tests || @testset "IDMRG2 growing bond dimension" begin
