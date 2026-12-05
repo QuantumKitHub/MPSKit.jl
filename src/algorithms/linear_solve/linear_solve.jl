@@ -54,12 +54,24 @@ $(TYPEDFIELDS)
     tol::Float64 = Defaults.tol
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+    "minimal amount of iterations"
+    miniter::Int = 1
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
     "callback function applied after each iteration, of signature `finalize(iter, x, A, envs) -> x, envs`"
     finalize::F = Defaults._finalize
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function DMRGSolve(
+            formulation::L, solver::S, tol, maxiter, miniter, verbosity, finalize::F, backend::B
+        ) where {L <: LinsolveFormulation, S, F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{L, S, F, B}(
+            formulation, solver, tol, maxiter, miniter, verbosity, finalize, backend
+        )
+    end
 end
 
 """
@@ -83,6 +95,8 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
     tol::Float64
     "maximal amount of iterations"
     maxiter::Int
+    "minimal amount of iterations"
+    miniter::Int
     "setting for how much information is displayed"
     verbosity::Int
     "truncated SVD used for the post-update gauge"
@@ -91,15 +105,28 @@ struct DMRGSolve2{L <: LinsolveFormulation, S, G, F, B} <: Algorithm
     finalize::F
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRGSolve2(
+            formulation::L, solver::S, tol, maxiter, miniter, verbosity, alg_gauge::G,
+            finalize::F, backend::B
+        ) where {L <: LinsolveFormulation, S, G, F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{L, S, G, F, B}(
+            formulation, solver, tol, maxiter, miniter, verbosity, alg_gauge, finalize, backend
+        )
+    end
 end
 function DMRGSolve2(;
         formulation = Galerkin(), solver = Defaults.alg_linsolve(), tol = Defaults.tol,
-        maxiter = Defaults.maxiter, verbosity = Defaults.verbosity,
+        maxiter = Defaults.maxiter, miniter = 1, verbosity = Defaults.verbosity,
         alg_svd = Defaults.alg_svd(), trunc, finalize = Defaults._finalize,
         backend = Defaults.backend()
     )
     alg_gauge = MatrixAlgebraKit.TruncatedAlgorithm(alg_svd, trunc)
-    return DMRGSolve2(formulation, solver, tol, maxiter, verbosity, alg_gauge, finalize, backend)
+    return DMRGSolve2(
+        formulation, solver, tol, maxiter, miniter, verbosity, alg_gauge, finalize, backend
+    )
 end
 
 # Interface
@@ -151,8 +178,10 @@ function promote_to_shift(x::AbstractMPS, a₀, a₁)
 end
 
 # a loose two-site pass to grow the bond dimension (if `trunc` is given), then a single-site polish
-function linear_solve_algorithm(; solver, tol, maxiter, verbosity, trunc, backend = Defaults.backend())
-    alg = DMRGSolve(; solver, tol, maxiter, verbosity, backend)
+function linear_solve_algorithm(;
+        solver, tol, maxiter, miniter = 1, verbosity, trunc, backend = Defaults.backend()
+    )
+    alg = DMRGSolve(; solver, tol, maxiter, miniter, verbosity, backend)
     isnothing(trunc) && return alg
     return DMRGSolve2(;
         solver, tol = min(1.0e-2, 100tol), maxiter, verbosity, trunc, backend

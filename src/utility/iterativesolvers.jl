@@ -20,6 +20,18 @@ end
 
 Base.iterate(it::IterativeSolver) = iterate(it, it.state)
 
+# argument checks, called from the inner constructors
+function check_miniter(maxiter, miniter)
+    1 <= miniter <= maxiter ||
+        throw(ArgumentError("`miniter = $miniter` should satisfy `1 ≤ miniter ≤ maxiter = $maxiter`"))
+    return nothing
+end
+function check_tol(tol)
+    0 <= tol && isfinite(tol) ||
+        throw(ArgumentError("`tol = $tol` should be finite and non-negative"))
+    return nothing
+end
+
 # iteration logs are named after their algorithm unless the algorithm specifies otherwise
 IterativeLoggers.IterLog(alg::Algorithm) = IterLog(string(nameof(typeof(alg))))
 

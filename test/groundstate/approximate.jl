@@ -45,9 +45,12 @@ end
         W1 = MPSKit.DenseMPO(sW1)
         W2 = MPSKit.DenseMPO(sW2)
 
-        ψ1, _ = approximate(ψ0, (sW1, ψ), VOMPS(; verbosity))
-        # VOMPS runs the AC and C projections of a site concurrently, so the allocator serving them
-        # is shared; the serial arm takes the other branch of that choice
+        # VOMPS runs its sites concurrently under a non-serial scheduler, sharing the allocator
+        # between them; both branches are run explicitly. Two chunks force the concurrent branch
+        # even on a single thread, where the default chunk count falls back to running serially.
+        ψ1, _ = with_scheduler(MPSKit.DynamicScheduler(; nchunks = 2)) do
+            return approximate(ψ0, (sW1, ψ), VOMPS(; verbosity))
+        end
         ψ2, _ = with_scheduler(MPSKit.SerialScheduler()) do
             return approximate(ψ0, (W2, ψ), VOMPS(; verbosity))
         end
@@ -68,6 +71,19 @@ end
 
         nW1 = changebonds(W1, SvdCut(; trunc = trunctol(; atol = dt))) # this should be a trivial mpo now
         @test dim(space(nW1[1], 1)) == 1
+
+        # restarting from the converged state takes exactly `miniter` iterations
+        @testset "miniter $(nameof(typeof(alg)))" for (ϕ, O, alg) in (
+                (ψ1, sW1, VOMPS(; tol = 1.0e-2, miniter = 3, verbosity = 0)),
+                (ψ3, W1, IDMRG(; tol = 1.0e-2, miniter = 3, verbosity = 0)),
+                (ψ4, sW2, IDMRG2(; tol = 1.0e-2, miniter = 3, verbosity = 0, trunc = truncrank(12))),
+            )
+            _, _, info = with_scheduler(MPSKit.DynamicScheduler(; nchunks = 2)) do
+                return approximate(ϕ, (O, ψ), alg)
+            end
+            @test info.numiter == 3
+            @test_throws ArgumentError MPSKit.setproperties(alg; maxiter = 2)
+        end
     end
 
     # every row of a multiline problem has to land in its own row of the result, including at the
@@ -130,6 +146,13 @@ end
         ψ₂, = approximate(ψ₂, (O, ψ₁), alg)
 
         @test norm(O * ψ₁ - ψ₂) ≈ 0 atol = 0.001
+
+        # restarting from the converged state takes exactly `miniter` sweeps
+        _, _, info = approximate(
+            ψ₂, (O, ψ₁), MPSKit.setproperties(alg; tol = 1.0e-2, miniter = 3, verbosity = 0)
+        )
+        @test info.numiter == 3
+        @test_throws ArgumentError MPSKit.setproperties(alg; maxiter = 2, miniter = 3)
     end
 
     @testset "MPOHamiltonian * finitemps1 ≈ finitemps2" for alg in finite_algs

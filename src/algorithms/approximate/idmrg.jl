@@ -14,7 +14,7 @@ function approximate!(
         @log_initialization loginit!(log, it.ϵ)
         for _ in Iterators.take(it, alg.maxiter)
             ϵ = it.ϵ
-            if ϵ <= alg.tol
+            if ϵ <= alg.tol && it.iter >= alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ)
                 break
             elseif it.iter == alg.maxiter

@@ -18,6 +18,9 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -29,6 +32,14 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, backend::B
+        ) where {A, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, B}(tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, backend)
+    end
 end
 
 """
@@ -51,6 +62,9 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -68,6 +82,17 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG2(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, alg_svd::S, trunc,
+            backend::B
+        ) where {A, S, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, S, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_svd, trunc, backend
+        )
+    end
 end
 
 # Internal state of the IDMRG/IDMRG2 algorithms
@@ -121,7 +146,7 @@ function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_
 
     return with_verbosity(; alg.verbosity) do
         for (mps, envs, ϵ, ΔE) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @info TimerReport(timeroutput) _group = :mpskit_timing
                 @log_convergence logfinish!(log, it.iter, ϵ, ΔE)
                 break

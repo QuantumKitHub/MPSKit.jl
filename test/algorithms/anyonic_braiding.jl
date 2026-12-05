@@ -20,6 +20,7 @@ using Random
 # and with the MPO-level overlap transfer for infinite systems
 
 @testset "density-matrix sandwich (Fibonacci)" begin
+    Random.seed!(1234)
     V = Vect[FibonacciAnyon](:I => 1, :τ => 1)
     ρ = randn(ComplexF64, V ⊗ V, V ⊗ V)
     O = randn(ComplexF64, V ⊗ V, V ⊗ V)
@@ -31,6 +32,7 @@ using Random
 end
 
 @testset "expectation values with density matrices (Fibonacci)" begin
+    Random.seed!(1234)
     V = Vect[FibonacciAnyon](:I => 1, :τ => 1)
     L = 3
     h = randn(ComplexF64, V ⊗ V, V ⊗ V)
@@ -53,6 +55,7 @@ end
 end
 
 @testset "braiding consistency in derivative operators (Fibonacci)" begin
+    Random.seed!(1234)
     V = Vect[FibonacciAnyon](:I => 1, :τ => 1)
     L = 3
     T = ComplexF64
@@ -102,7 +105,12 @@ end
 
 # build L-site operator that's the identity everywhere except at site i
 # where it's op with physical space V
-_embed(L, op, i) = foldl(⊗, (ntuple(_ -> id(space(op, 1)), i - 1)..., op, ntuple(_ -> id(space(op, 1)), L - i - numout(op) + 1)...))
+# a `Vector{Any}` rather than splatted tuples speeds things up
+function _embed(L, op, i)
+    I = id(space(op, 1))
+    factors = Any[fill(I, i - 1); op; fill(I, L - i - numout(op) + 1)]
+    return foldl(⊗, factors)
+end
 
 @testset "density-matrix braiding, finite: $(sectortype(V))" for V in braid_spaces
     L = 3

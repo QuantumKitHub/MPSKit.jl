@@ -21,6 +21,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, `VUMPS`, `VOMPS`, `DMRGSolve`, `DMRGSolve2` and
+  `DynamicalDMRG` take a `miniter` keyword (default `1`): the minimal number of iterations before
+  the algorithm may stop on convergence. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
+
 ### Changed
 
 ### Deprecated
@@ -28,6 +32,12 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 ### Removed
 
 ### Fixed
+
+- `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
+  projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
+  rejects as boxed captures. They are now computed one after the other within each site, as in the
+  other VOMPS and VUMPS local updates; sites still run concurrently.
+- `leading_boundary` with `IDMRG` or `IDMRG2` no longer overwrites the initial state it is given. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
 
 ### Performance
 

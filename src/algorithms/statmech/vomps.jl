@@ -24,6 +24,9 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
 
+    "minimal amount of iterations"
+    miniter::Int = 1
+
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
 
@@ -38,6 +41,16 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function VOMPS(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize::F, backend::B
+        ) where {F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{F, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_environments, finalize, backend
+        )
+    end
 end
 
 # Internal state of the VOMPS algorithm
@@ -74,7 +87,7 @@ function dominant_eigsolve(
         @log_initialization loginit!(log, ϵ, leading_eigenvalue(mps, operator, envs))
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ, leading_eigenvalue(mps, operator, envs))
                 return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)
             end
