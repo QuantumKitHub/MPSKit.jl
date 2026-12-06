@@ -76,6 +76,21 @@ if MPSKit.REFCOUNTED_MMAP
         @test mapped(qp_disk, qp_disk.leftBenvs)
         @test mapped(qp_disk, qp_disk.rightBenvs)
 
+        # the effective Hamiltonian generates the left environments on the fly
+        H3 = repeat(H, 3)
+        ψ3, envs3, = find_groundstate(
+            InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^8, 3)), H3, VUMPS(; verbosity = 0)
+        )
+        ϕ3 = LeftGaugedQP(rand, ψ3; momentum = 0.7)
+        E = MPSKit.effective_excitation_renormalization_energy(H3, ϕ3, envs3, envs3)
+        Heff = MPSKit.EffectiveExcitationHamiltonian(H3, envs3, envs3, E)
+        ref = MPSKit.effective_excitation_hamiltonian(
+            H3, ϕ3, environments(ϕ3, H3; lenvs = envs3), E
+        )
+        for scheduler in (MPSKit.SerialScheduler(), MPSKit.DynamicScheduler())
+            @test norm(Heff(ϕ3; scheduler) - ref) < 1.0e-10 * norm(ref)
+        end
+
         L = 8
         Hf = transverse_field_ising(; g = 4.0, L)
         ψf, = find_groundstate(FiniteMPS(L, ℂ^2, ℂ^8), Hf, DMRG(; verbosity = 0))

@@ -303,8 +303,8 @@ end
 Memory that an [`EffectiveExcitationHamiltonian`](@ref) keeps between its applications, which
 are the matrix-vector products of the excitation eigensolver: the scratch allocators of the two
 environment halves and of the local applications (one per site, as the sites are handled
-concurrently), and the quasiparticle environments of the previous application, which are
-refreshed in place rather than allocated anew. The allocators are created on first use, from
+concurrently), and the right quasiparticle environments of the previous application, which are
+refreshed rather than allocated anew. The allocators are created on first use, from
 the ground state they will serve.
 """
 mutable struct ExcitationScratch
@@ -353,17 +353,67 @@ Base.length(H::EffectiveExcitationHamiltonian) = length(H.operator)
 
 function (H::EffectiveExcitationHamiltonian)(
         ϕ::QP, alg_environments = DefaultAlgorithm();
-        backend::AbstractBackend = DefaultBackend()
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[]
     )
     scratch = excitation_scratch!(H.scratch, ϕ)
-    qp_envs = environments(
-        ϕ, H.operator, ϕ, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend,
-        allocators = scratch.halves, envs = cached_excitation_envs(scratch, ϕ)
-    )
+    # a finite chain is swept serially, and fills the caches of the ground state environments
+    # before the sites access them concurrently
+    if ϕ isa FiniteQP
+        leftenv(H.lenvs, length(ϕ), ϕ.left_gs; backend)
+        rightenv(H.renvs, 1, ϕ.right_gs; backend)
+    end
+
+    # Only the right quasiparticle environments are stored: the sites are visited from left to
+    # right, so the left ones can be generated on the way.
+    halves = Vector{Any}(undef, 2)
+    cached = cached_excitation_envs(scratch, ϕ)
+    tforeach(1:2; scheduler = ϕ isa FiniteQP ? SerialScheduler() : scheduler) do half
+        halves[half] = if isone(half)
+            left_qp_sweep(
+                ϕ, H.operator, alg_environments; lenvs = H.lenvs, backend,
+                allocator = scratch.halves[1]
+            )
+        else
+            right_qp_environments(
+                ϕ, H.operator, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend,
+                allocator = scratch.halves[2], envs = cached
+            )
+        end
+        return nothing
+    end
+    GBL, step = halves[1]
+    qp_envs = halves[2]
     cache_excitation_envs!(scratch, ϕ, qp_envs)
-    return effective_excitation_hamiltonian(
-        H.operator, ϕ, qp_envs, H.energy; backend, allocators = scratch.sites
+
+    return _excitation_sweep(
+        H.operator, ϕ, H.energy, GBL, step, qp_envs, scheduler;
+        backend, allocators = scratch.sites
     )
+end
+
+# Apply the effective Hamiltonian from left to right, where `GBL` is the left quasiparticle
+# environment of the first site and `step` advances it. Only the sites that are being worked on
+# hold on to their `GBL`.
+function _excitation_sweep(
+        H, ϕ, E, GBL, step, envs, scheduler; backend, allocators
+    )
+    ϕ′ = similar(ϕ)
+    apply(site, GBL) = (
+        ϕ′[site] = _effective_excitation_local_apply(
+            site, ϕ, H, E[site], GBL, envs; backend, allocator = allocators[site]
+        )
+    )
+    @sync for site in 1:length(ϕ)
+        if scheduler isa SerialScheduler
+            apply(site, GBL)
+        else
+            let GBL = GBL
+                Threads.@spawn apply(site, GBL)
+            end
+        end
+        site < length(ϕ) && (GBL = step(GBL, site))
+    end
+    return ϕ′
 end
 function (H::Multiline{T})(
         ϕ::MultilineQP, alg_environments = DefaultAlgorithm(); kwargs...
@@ -386,7 +436,7 @@ function effective_excitation_hamiltonian(
     tforeach(1:length(ϕ); scheduler) do loc
         allocator = isnothing(allocators) ? shared : allocators[loc]
         ϕ′[loc] = _effective_excitation_local_apply(
-            loc, ϕ, H, E[loc], qp_envs; backend, allocator
+            loc, ϕ, H, E[loc], qp_envs.leftBenvs[loc], qp_envs; backend, allocator
         )
         return nothing
     end
@@ -409,7 +459,7 @@ function effective_excitation_hamiltonian(H::MultilineMPO, ϕ::MultilineQP, envs
 end
 
 function _effective_excitation_local_apply(
-        site, ϕ, H::MPOHamiltonian, E::Number, envs;
+        site, ϕ, H::MPOHamiltonian, E::Number, GBL, envs;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     B = ϕ[site]
@@ -425,7 +475,6 @@ function _effective_excitation_local_apply(
     # B to the left
     if site > 1 || ϕ isa InfiniteQP
         AR = ϕ.right_gs.AR[site]
-        GBL = envs.leftBenvs[site]
         @plansor backend = backend allocator = allocator B′[-1 -2; -3 -4] += GBL[-1 4; -3 5] * AR[5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
     end
 
@@ -440,7 +489,7 @@ function _effective_excitation_local_apply(
 end
 
 function _effective_excitation_local_apply(
-        site, ϕ, H::MPO, E::Number, envs;
+        site, ϕ, H::MPO, E::Number, GBL, envs;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     left_gs = ϕ.left_gs
@@ -452,7 +501,7 @@ function _effective_excitation_local_apply(
 
     @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] := GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
 
-    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += envs.leftBenvs[site][-1 4; -3 5] *
+    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += GBL[-1 4; -3 5] *
         right_gs.AR[site][5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
 
     @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += GL[-1 2; 1] * left_gs.AL[site][1 3; 4] *
