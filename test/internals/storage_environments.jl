@@ -16,6 +16,21 @@ using TensorKit: ℙ
 using BlockTensorKit
 using BlockTensorKit: nonzero_values
 using Random
+using Serialization: serialize, deserialize
+
+# environments that record the keywords they are queried with
+struct RecordingEnvironments{E} <: MPSKit.AbstractMPSEnvironments
+    envs::E
+    queries::Vector{Any}
+end
+for f in (:leftenv, :rightenv)
+    @eval function MPSKit.$f(
+            e::RecordingEnvironments, site::Int, state; backend = nothing, allocator = nothing
+        )
+        push!(e.queries, (backend, allocator))
+        return MPSKit.$f(e.envs, site, state)
+    end
+end
 
 _blocks(t::TensorMap) = (t,)
 _blocks(t::AbstractBlockTensorMap) = collect(nonzero_values(t))
@@ -211,6 +226,90 @@ if MPSKit.REFCOUNTED_MMAP
         @test mapped(envs)
     end
 
+    @testset "linear_solve context storage: $name" for name in [
+            "FiniteEnvironments", "LeastSquares", "LazyLincoCache", "MultipleEnvironments",
+        ]
+        L = 6
+        H₁ = transverse_field_ising(; g = 1.5, L)
+        H₂ = transverse_field_ising(; g = 0.5, L)
+        A = name == "LazyLincoCache" ? MPSKit.LinearCombination((H₁, H₂), (1.0, 0.5)) :
+            name == "MultipleEnvironments" ? LazySum([H₁, H₂]) : H₁
+        x = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^6)
+        b = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
+        openvs = environments(x, A, x; storage = DiskStorage())
+        formulation = name == "LeastSquares" ? LeastSquares() : Galerkin()
+        ctx = MPSKit.linear_solve_environments(formulation, x, A, b, openvs)
+        others = name == "LeastSquares" ? (ctx.rhsenvs, ctx.sqenvs, ctx.abenvs) : (ctx.rhsenvs,)
+        @test all(e -> e.storage isa DiskStorage, others)
+        # each environments object gets its own buffer
+        name == "LeastSquares" && @test allunique([openvs.storage; [e.storage for e in others]])
+    end
+
+    @testset "promotion to complex keeps the storage: $kind" for kind in (:finite, :infinite)
+        H = kind === :finite ? transverse_field_ising(; g = 1.5, L = 6) :
+            transverse_field_ising(; g = 1.5)
+        ψ = kind === :finite ? FiniteMPS(rand, Float64, 6, ℂ^2, ℂ^8) :
+            InfiniteMPS(rand, Float64, [ℂ^2], [ℂ^8])
+        envs = environments(ψ, H, ψ; storage = DiskStorage())
+        ψ′, envs′ = MPSKit._timestep_copy(ψ, H, (envs,), true)
+        @test scalartype(ψ′) <: Complex
+        @test envs′.storage isa DiskStorage
+        @test envs′.storage !== envs.storage
+        if kind === :finite
+            _, envs″ = timestep(ψ, H, 0.0, 0.05, TDVP(), envs)
+            @test envs″.storage isa DiskStorage
+            @test mapped(envs″)
+        end
+    end
+
+    @testset "infinite changebonds keeps the storage: $name, unit cell $L" for (name, alg) in [
+                "OptimalExpand" => OptimalExpand(; trunc = truncrank(2)),
+                "SvdCut" => SvdCut(; trunc = truncrank(3)),
+                "RandExpand" => RandExpand(; trunc = truncrank(2)),
+                "SketchedExpand" => SketchedExpand(; trunc = truncrank(2)),
+                "VUMPSSvdCut" => VUMPSSvdCut(; trunc = truncrank(6)),
+            ], L in (1, 2)
+        H = repeat(transverse_field_ising(; g = 1.5), L)
+        ψ = InfiniteMPS(fill(ℂ^2, L), fill(ℂ^4, L))
+        envs = environments(ψ, H, ψ; storage = DiskStorage())
+        ψ′, envs′ = changebonds(ψ, H, alg, envs)
+        @test envs′.storage isa DiskStorage
+        @test mapped(envs′)
+        @test sum(expectation_value(ψ′, H, envs′)) ≈ sum(expectation_value(ψ′, H)) atol = 1.0e-6
+    end
+
+    @testset "Multiline changebonds keeps the storage: $name" for (name, alg) in [
+            "OptimalExpand" => OptimalExpand(; trunc = truncrank(2)),
+            "SvdCut" => SvdCut(; trunc = truncrank(3)),
+            "RandExpand" => RandExpand(; trunc = truncrank(2)),
+        ]
+        O = convert(MultilineMPO, classical_ising())
+        ψ = convert(MultilineMPS, InfiniteMPS([ℂ^2], [ℂ^4]))
+        envs = environments(ψ, O, ψ; storage = DiskStorage())
+        _, envs′ = changebonds(ψ, O, alg, envs)
+        @test all(e -> e.storage isa DiskStorage, parent(envs′))
+    end
+
+    @testset "serialization of DiskStorage environments" begin
+        H = transverse_field_ising(; g = 1.5)
+        ψ = InfiniteMPS(ℂ^2, ℂ^8)
+        sizehint = 2^24
+        envs = environments(ψ, H, ψ; storage = DiskStorage(; sizehint))
+        @test length(envs.storage.buffer) ≥ sizehint
+        io = IOBuffer()
+        serialize(io, envs)
+        # the buffer is not written out
+        @test position(io) < sizehint
+        envs′ = deserialize(seekstart(io))
+        @test envs′.storage isa DiskStorage
+        @test envs′.storage.dir == envs.storage.dir
+        @test envs′.GLs[1] ≈ envs.GLs[1]
+        @test envs′.GRs[1] ≈ envs.GRs[1]
+        recalculate!(envs′, ψ, H, ψ)
+        @test mapped(envs′)
+        @test expectation_value(ψ, H, envs′) ≈ expectation_value(ψ, H, envs)
+    end
+
     @testset "quasiparticle environments" begin
         H = transverse_field_ising(; g = 4.0)
         ψ = InfiniteMPS(ℂ^2, ℂ^8)
@@ -253,6 +352,34 @@ if MPSKit.REFCOUNTED_MMAP
         end
         @test mapped(qpf_disk, qpf_disk.leftBenvs)
     end
+end
+
+@testset "serialization leaves out the scratch space" begin
+    H = transverse_field_ising(; g = 1.5)
+    ψ = InfiniteMPS(ℂ^2, ℂ^8)
+    envs = environments(ψ, H, ψ)
+    MPSKit.half_allocators!(envs.scratch, ψ)
+    io = IOBuffer()
+    serialize(io, envs)
+    envs′ = deserialize(seekstart(io))
+    @test isnothing(envs′.scratch.halves)
+    @test envs′.GLs[1] ≈ envs.GLs[1]
+    recalculate!(envs′, ψ, H, ψ)
+    @test expectation_value(ψ, H, envs′) ≈ expectation_value(ψ, H, envs)
+end
+
+@testset "dense MPO effective Hamiltonians pass on backend and allocator: $f" for (f, site) in [
+        (MPSKit.C_hamiltonian, 2), (MPSKit.AC_hamiltonian, 2), (MPSKit.AC2_hamiltonian, 2),
+    ]
+    L = 4
+    O = FiniteMPO(transverse_field_ising(; g = 1.5, L))
+    ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
+    envs = RecordingEnvironments(environments(ψ, O, ψ), [])
+    backend = MPSKit.DefaultBackend()
+    allocator = MPSKit.BufferAllocator()
+    f(site, ψ, O, ψ, envs; prepare = false, backend, allocator)
+    @test length(envs.queries) == 2
+    @test all(q -> q[1] === backend && q[2] === allocator, envs.queries)
 end
 
 @testset "buffered products with a ManualAllocator" begin

@@ -65,15 +65,17 @@ changebonds(ψ::MultilineMPS, alg::RandExpand) = changebonds!(copy(ψ), alg)
 
 function changebonds(ψ, H, alg::RandExpand, envs = nothing)
     newψ = changebonds(ψ, alg)
-    return newψ, environments(newψ, H, newψ)
+    return newψ, environments(newψ, H, newψ; storage = environment_storage(envs))
 end
-
 
 function changebonds!(ψ, H, alg::RandExpand, envs)
     ψ = changebonds!(ψ, alg)
-    recalculate!(envs, ψ, H)
+    recalculate!(envs, ψ, H, ψ)
     return ψ, envs
 end
+# finite environments notice by themselves which tensors were replaced, and recalculate what
+# depends on those when queried
+changebonds!(ψ::AbstractFiniteMPS, H, alg::RandExpand, envs) = changebonds!(ψ, alg), envs
 
 
 function changebonds!(ψ::AbstractFiniteMPS, alg::RandExpand)

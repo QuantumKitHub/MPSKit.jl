@@ -21,6 +21,8 @@ function InfiniteEnvironments(GLs, GRs, storage::EnvironmentStorage = MemoryStor
     return InfiniteEnvironments(stored(GLs), stored(GRs), storage, EnvironmentScratch())
 end
 
+environment_storage(envs::InfiniteEnvironments) = envs.storage
+
 function compact_environments!(envs::InfiniteEnvironments; kwargs...)
     return compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
 end

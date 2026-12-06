@@ -144,6 +144,8 @@ function environments(
     )
 end
 
+environment_storage(envs::FiniteEnvironments) = envs.storage
+
 # only `DiskStorage` compacts, and it does not cache halves that could refer to the previous buffer
 compact_environments!(envs::FiniteEnvironments; kwargs...) =
     compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)

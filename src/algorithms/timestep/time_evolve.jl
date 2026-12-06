@@ -220,7 +220,7 @@ function _timestep_copy(ψ, H, envs, promote::Bool)
     ψ′ = promote ? complex(ψ) : copy(ψ)
     if length(envs) != 0 && promote
         @warn "Currently cannot reuse real environments for complex evolution"
-        envs′ = environments(ψ′, H, ψ′)
+        envs′ = environments(ψ′, H, ψ′; storage = environment_storage(envs))
     elseif length(envs) == 1
         envs′ = only(envs)
     else

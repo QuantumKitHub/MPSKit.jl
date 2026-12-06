@@ -40,7 +40,9 @@ function changebonds_1(
     nstate = InfiniteMPS(repeat(state.AL, 2))
     nH = repeat(H, 2)
 
-    nstate, nenvs = changebonds(nstate, nH, alg)
+    storage = environment_storage(envs)
+    nenvs = environments(nstate, nH, nstate; alg.backend, storage)
+    nstate, nenvs = changebonds(nstate, nH, alg, nenvs)
 
     D1 = left_virtualspace(nstate, 1)
     D2 = left_virtualspace(nstate, 2)
@@ -55,7 +57,7 @@ function changebonds_1(
         [nstate.AL[1]], nstate.C[1]; alg.alg_gauge.tol, alg.alg_gauge.maxiter
     )
 
-    return collapsed, environments(collapsed, H, collapsed; alg.backend)
+    return collapsed, environments(collapsed, H, collapsed; alg.backend, storage)
 end
 
 function changebonds_n(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state; alg.backend))
@@ -85,7 +87,7 @@ function changebonds_n(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environme
         copied[loc] = AL1
         copied[loc + 1] = AL2
         state = InfiniteMPS(copied; alg.alg_gauge.tol, alg.alg_gauge.maxiter)
-        envs = environments(state, H, state; alg.backend)
+        envs = environments(state, H, state; alg.backend, storage = environment_storage(envs))
     end
     return state, envs
 end

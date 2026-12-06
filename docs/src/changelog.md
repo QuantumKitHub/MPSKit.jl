@@ -48,6 +48,20 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Fixed
 
+- `DiskStorage` is no longer silently replaced by `MemoryStorage` in the environments that
+  algorithms build next to or instead of those they were given: the right-hand side and squared
+  environments of finite `linear_solve`, the environments rebuilt when `timestep` or `time_evolve`
+  promote a real state to a complex one, and those returned by `changebonds` with `OptimalExpand`,
+  `SvdCut`, `RandExpand`, `SketchedExpand` and `VUMPSSvdCut`. For this, the `environments` of a
+  `LinearCombination`, and of a `LazySum` with a `WindowMPS`, accept the `storage` keyword.
+- `changebonds!` of a finite MPS with a Hamiltonian and environments, using `SvdCut` or
+  `RandExpand`, no longer throws a `MethodError`, and neither does `changebonds!` with `RandExpand`
+  for a `MultilineMPS`.
+- The effective Hamiltonians of a dense MPO pass their `backend` and `allocator` on to `leftenv`
+  and `rightenv`.
+- Serializing environments with the `Serialization` standard library no longer writes out the
+  scratch buffers of `InfiniteEnvironments` or the buffers of `DiskStorage`. A deserialized
+  `DiskStorage` starts out empty, and is filled at the next compaction.
 - `DiskStorage` environments are now compacted, and thereby moved into their scratch file, after
   every sweep of finite `linear_solve` and of the finite `DMRG`/`DMRG2` approximation, after finite
   `changebonds!` with `OptimalExpand` or `SketchedExpand`, after every finite `GradientGrassmann`

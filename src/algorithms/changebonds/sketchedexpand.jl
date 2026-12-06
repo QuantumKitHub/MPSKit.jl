@@ -350,7 +350,7 @@ function changebonds!(
         end
     end
     _regauge_from_sweep!(ψ, ψ.AL, :LR, alg_gauge)
-    envs = environments(ψ, H, ψ; alg.backend)
+    envs = environments(ψ, H, ψ; alg.backend, storage = environment_storage(envs))
 
     for i in reverse(1:L)
         Q_R = style === :two_site ? _sketch_right_2site(i, ψ, H, alg, envs, allocator) : _sketch_right_3s(i, ψ, H, alg, envs, allocator)
@@ -380,7 +380,7 @@ function changebonds!(
         end
     end
     _regauge_from_sweep!(ψ, ψ.AR, :RL, alg_gauge)
-    envs = environments(ψ, H, ψ; alg.backend)
+    envs = environments(ψ, H, ψ; alg.backend, storage = environment_storage(envs))
 
     return ψ, envs
 end

@@ -87,6 +87,7 @@ using Accessors
 using HalfIntegers
 using DocStringExtensions
 using Mmap: Mmap
+using Serialization: Serialization, AbstractSerializer
 
 using LinearAlgebra: diag, Diagonal
 using LinearAlgebra: LinearAlgebra

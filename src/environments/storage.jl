@@ -239,6 +239,19 @@ function Base.deepcopy_internal(storage::DiskStorage, dict::IdDict)
     return get!(() -> DiskStorage(; storage.dir), dict, storage)::DiskStorage
 end
 
+# the same holds after serialization, which could not restore the mappings of the buffers, and
+# would only write out their contents
+function Serialization.serialize(s::AbstractSerializer, storage::DiskStorage)
+    Serialization.serialize_cycle_header(s, storage) && return nothing
+    Serialization.serialize(s, storage.dir)
+    return nothing
+end
+function Serialization.deserialize(s::AbstractSerializer, ::Type{DiskStorage})
+    storage = DiskStorage(; dir = Serialization.deserialize(s))
+    Serialization.deserialize_cycle(s, storage)
+    return storage
+end
+
 # Allocation
 # ----------
 # tensors that can be carved out of a memory-mapped buffer
@@ -450,6 +463,18 @@ owned_storage(storage::MemoryStorage) = storage
 owned_storage(storage::DiskStorage) =
     DiskStorage(; storage.dir, sizehint = length(storage.buffer))
 
+# The storage that was requested for existing environments, with which to build the environments
+# that replace or accompany them. Of a collection of environments, which each own their storage,
+# the first one outside of the heap is representative.
+environment_storage(envs) = MemoryStorage()
+function environment_storage(envs::Union{Tuple, AbstractVector})
+    for e in envs
+        storage = environment_storage(e)
+        storage isa MemoryStorage || return storage
+    end
+    return MemoryStorage()
+end
+
 # `t`, moved into `storage`
 instorage(::MemoryStorage, t) = t
 instorage(storage::DiskStorage, t) = materialize(storage, t)
@@ -501,6 +526,10 @@ end
 EnvironmentScratch() = EnvironmentScratch(nothing)
 Base.deepcopy_internal(s::EnvironmentScratch, dict::IdDict) =
     get!(() -> EnvironmentScratch(), dict, s)::EnvironmentScratch
+# scratch space is not part of the data: it is not serialized, and recreated on first use
+Serialization.serialize(s::AbstractSerializer, ::EnvironmentScratch) =
+    Serialization.serialize_type(s, EnvironmentScratch)
+Serialization.deserialize(::AbstractSerializer, ::Type{EnvironmentScratch}) = EnvironmentScratch()
 
 function half_allocators!(s::EnvironmentScratch, state)
     if isnothing(s.halves)

@@ -81,7 +81,7 @@ function changebonds(
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ; alg.backend)
+    envs = environments(newψ, H, newψ; alg.backend, storage = environment_storage(envs))
     return newψ, envs
 end
 
@@ -114,7 +114,7 @@ function changebonds(
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ; alg.backend)
+    envs = environments(newψ, H, newψ; alg.backend, storage = environment_storage(envs))
     return newψ, envs
 end
 

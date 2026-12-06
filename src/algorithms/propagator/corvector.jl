@@ -181,7 +181,8 @@ function squaredenvs(
 
     # to construct the squared caches we will first initialize environments
     # then make all data invalid so it will be recalculated
-    envs² = environments(state, H², state; leftstart, rightstart)
+    storage = environment_storage(envs)
+    envs² = environments(state, H², state; leftstart, rightstart, storage)
     for i in 1:L
         poison!(envs², i)
     end

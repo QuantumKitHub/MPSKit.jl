@@ -43,11 +43,9 @@ function changebonds!(ψ::AbstractFiniteMPS, alg::SvdCut; normalize::Bool = true
     return normalize ? normalize!(ψ) : ψ
 end
 
-function changebonds!(ψ::AbstractFiniteMPS, H, alg::SvdCut, envs)
-    ψ = changebonds!(ψ, alg)
-    recalculate!(envs, ψ, H)
-    return ψ, envs
-end
+# finite environments notice by themselves which tensors were replaced, and recalculate what
+# depends on those when queried
+changebonds!(ψ::AbstractFiniteMPS, H, alg::SvdCut, envs) = changebonds!(ψ, alg), envs
 
 changebonds(mpo::FiniteMPO, alg::SvdCut) = changebonds!(copy(mpo), alg)
 function changebonds!(mpo::FiniteMPO, alg::SvdCut)
@@ -147,7 +145,7 @@ end
 
 function changebonds(ψ, H, alg::SvdCut, envs = nothing)
     newψ = changebonds(ψ, alg)
-    return newψ, environments(newψ, H, newψ)
+    return newψ, environments(newψ, H, newψ; storage = environment_storage(envs))
 end
 
 changebonds(mpo::FiniteMPOHamiltonian, alg::SvdCut) = changebonds!(copy(mpo), alg)

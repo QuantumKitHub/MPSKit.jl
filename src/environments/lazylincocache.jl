@@ -3,9 +3,11 @@ struct LazyLincoCache{A <: LinearCombination, C <: Tuple} <: AbstractMPSEnvironm
     envs::C
 end
 
-function environments(below, H::LinearCombination, above = below)
-    return LazyLincoCache(H, broadcast(o -> environments(below, o, above), H.opps))
+function environments(below, H::LinearCombination, above = below; kwargs...)
+    return LazyLincoCache(H, broadcast(o -> environments(below, o, above; kwargs...), H.opps))
 end
+
+environment_storage(envs::LazyLincoCache) = environment_storage(envs.envs)
 
 function compact_environments!(envs::LazyLincoCache; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)

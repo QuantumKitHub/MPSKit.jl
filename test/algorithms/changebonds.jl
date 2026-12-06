@@ -311,3 +311,41 @@ end
     @test ψ2 isa InfiniteMPS
     @test norm(ψ2) ≈ 1
 end
+
+@testset "finite changebonds! with environments: $name, $kind" for (name, alg) in [
+            "SvdCut" => SvdCut(; trunc = truncrank(3)),
+            "RandExpand" => RandExpand(; trunc = truncrank(2)),
+        ], kind in (:single, :lazysum, :linearcombination)
+    L = 6
+    H₁ = transverse_field_ising(; g = 1.5, L)
+    H₂ = transverse_field_ising(; g = 0.5, L)
+    H = kind === :single ? H₁ : kind === :lazysum ? LazySum([H₁, H₂]) :
+        MPSKit.LinearCombination((H₁, H₂), (1.0, 0.5))
+    ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^6)
+    envs = environments(ψ, H, ψ)
+    subenvs(e) = kind === :single ? (e,) : e.envs
+    # fill the caches, such that there is something to invalidate
+    foreach(e -> (leftenv(e, L, ψ); rightenv(e, 1, ψ)), subenvs(envs))
+
+    ψ′, envs′ = changebonds!(ψ, H, alg, envs)
+    @test ψ′ === ψ
+    @test envs′ === envs
+    for (e, fresh) in zip(subenvs(envs), subenvs(environments(ψ, H, ψ))), i in 1:L
+        @test leftenv(e, i, ψ) ≈ leftenv(fresh, i, ψ)
+        @test rightenv(e, i, ψ) ≈ rightenv(fresh, i, ψ)
+    end
+
+    # the out-of-place form builds new environments
+    ϕ, ϕenvs = changebonds(ψ, H, alg, envs)
+    @test ϕenvs !== envs
+end
+
+@testset "MultilineMPS changebonds! with RandExpand" begin
+    O = convert(MultilineMPO, classical_ising())
+    ψ = convert(MultilineMPS, InfiniteMPS([ℂ^2], [ℂ^4]))
+    envs = environments(ψ, O, ψ)
+    ψ′, envs′ = changebonds!(ψ, O, RandExpand(; trunc = truncrank(2)), envs)
+    @test envs′ === envs
+    @test dim(left_virtualspace(ψ′[1], 1)) > 4
+    @test expectation_value(ψ′, O, envs′) ≈ expectation_value(ψ′, O)
+end

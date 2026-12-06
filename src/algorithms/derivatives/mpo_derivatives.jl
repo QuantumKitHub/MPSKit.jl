@@ -38,9 +38,9 @@ function C_hamiltonian(
         site::Int, below, operator, above, envs; prepare::Bool = true,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    H_C = MPO_C_Hamiltonian(
-        leftenv(envs, site + 1, below), rightenv(envs, site, below), backend, allocator
-    )
+    GL = leftenv(envs, site + 1, below; backend, allocator)
+    GR = rightenv(envs, site, below; backend, allocator)
+    H_C = MPO_C_Hamiltonian(GL, GR, backend, allocator)
     return prepare ? prepare_operator!!(H_C) : H_C
 end
 function AC_hamiltonian(
@@ -50,9 +50,9 @@ function AC_hamiltonian(
     prepare && operator isa Union{FiniteMPO, InfiniteMPO} && has_halves(envs) &&
         return hamiltonian_from_halves(Val(1), site, below, envs, backend, allocator)
     O = isnothing(operator) ? nothing : operator[site]
-    H_AC = MPO_AC_Hamiltonian(
-        leftenv(envs, site, below), O, rightenv(envs, site, below), backend, allocator
-    )
+    GL = leftenv(envs, site, below; backend, allocator)
+    GR = rightenv(envs, site, below; backend, allocator)
+    H_AC = MPO_AC_Hamiltonian(GL, O, GR, backend, allocator)
     return prepare ? prepare_operator!!(H_AC) : H_AC
 end
 function AC2_hamiltonian(
@@ -62,10 +62,9 @@ function AC2_hamiltonian(
     prepare && operator isa Union{FiniteMPO, InfiniteMPO} && has_halves(envs) &&
         return hamiltonian_from_halves(Val(2), site, below, envs, backend, allocator)
     O1, O2 = isnothing(operator) ? (nothing, nothing) : (operator[site], operator[site + 1])
-    H_AC2 = MPO_AC2_Hamiltonian(
-        leftenv(envs, site, below), O1, O2, rightenv(envs, site + 1, below),
-        backend, allocator
-    )
+    GL = leftenv(envs, site, below; backend, allocator)
+    GR = rightenv(envs, site + 1, below; backend, allocator)
+    H_AC2 = MPO_AC2_Hamiltonian(GL, O1, O2, GR, backend, allocator)
     return prepare ? prepare_operator!!(H_AC2) : H_AC2
 end
 

@@ -19,11 +19,13 @@ end
 
 function environments(
         st::WindowMPS, H::LazySum, above = st;
-        lenvs = environments(st.left_gs, H), renvs = environments(st.right_gs, H)
+        lenvs = environments(st.left_gs, H), renvs = environments(st.right_gs, H),
+        storage::EnvironmentStorage = MemoryStorage()
     )
     return MultipleEnvironments(
         map(
-            (op, sublenv, subrenv) -> environments(st, op, above; lenvs = sublenv, renvs = subrenv),
+            (op, sublenv, subrenv) ->
+            environments(st, op, above; lenvs = sublenv, renvs = subrenv, storage),
             H.ops, lenvs, renvs
         )
     )
@@ -76,6 +78,8 @@ function transfer_leftenv!(
     end
     return envs
 end
+
+environment_storage(envs::MultipleEnvironments) = environment_storage(envs.envs)
 
 function compact_environments!(envs::MultipleEnvironments; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)

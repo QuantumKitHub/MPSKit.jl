@@ -4,11 +4,16 @@
 sweep_sites(::DMRGSolve) = 1
 sweep_sites(::DMRGSolve2) = 2
 
-# environments beyond `⟨x|A|x⟩`: `LeastSquares` also needs `A²` and the mixed sandwich `⟨x|A|b⟩`
-linear_solve_environments(::Galerkin, x, A, b, openvs) = (; openvs, rhsenvs = environments(x, b))
+# environments beyond `⟨x|A|x⟩`: `LeastSquares` also needs `A²` and the mixed sandwich `⟨x|A|b⟩`.
+# They are kept in the same kind of storage as `openvs`.
+function linear_solve_environments(::Galerkin, x, A, b, openvs)
+    return (; openvs, rhsenvs = environments(x, b; storage = environment_storage(openvs)))
+end
 function linear_solve_environments(::LeastSquares, x, A, b, openvs)
+    storage = environment_storage(openvs)
     Asq, sqenvs = squaredenvs(x, A, openvs)
-    return (; openvs, rhsenvs = environments(x, b), Asq, sqenvs, abenvs = environments(x, A, b))
+    rhsenvs = environments(x, b; storage)
+    return (; openvs, rhsenvs, Asq, sqenvs, abenvs = environments(x, A, b; storage))
 end
 
 # `⟨∂x|A|b⟩` through the generic MPO derivative, since the JordanMPO one assumes `below === above`
