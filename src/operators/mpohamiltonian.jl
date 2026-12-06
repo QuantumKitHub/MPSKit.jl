@@ -349,25 +349,16 @@ a vector of linear site indices.
 function instantiate_operator(state::AbstractMPS, O::Pair)
     return instantiate_operator(physicalspace(state), O)
 end
-function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds′, O)::Pair)
-    inds = inds′ isa Int ? [inds′] : inds′
-
-    # convert to linear index type
-    indices = Vector{Int}(undef, length(inds))
-    for i in eachindex(indices)
-        indices[i] = Base._to_linear_index(lattice, Tuple(inds[i])...) # this should mean all inds are valid...
-    end
-
-    # _proportionality check wants `===` as fast path, so only copy if really needed, i.e. if canonicalize_indices does something.
-    mpo = if !(O isa FiniteMPO)
-        FiniteMPO(O)
-    elseif issorted(indices) && allunique(indices)
-        O
-    else
-        copy(O)
-    end
-
-    # sort indices and deduplicate
+function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds, O)::Pair)
+    mpo = O isa FiniteMPO ? O : FiniteMPO(O)
+    return instantiate_operator(lattice, _linear_indices(lattice, inds), mpo)
+end
+function instantiate_operator(
+        lattice::AbstractArray{<:VectorSpace}, indices::Vector{Int}, mpo::FiniteMPO
+    )
+    # canonicalize_indices! works in-place, but the `===` fast path of `_proportionality`
+    # wants the operators untouched, so only copy if canonicalizing actually does something
+    issorted(indices) && allunique(indices) || (mpo = copy(mpo))
     indices, mpo = canonicalize_indices!(indices, mpo)
     operators = parent(mpo)
 
@@ -395,6 +386,14 @@ function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds′, O
     return sites => local_mpo
 end
 
+# convert the indices of a term into a vector of linear indices of `lattice`
+function _linear_indices(lattice, inds′)
+    inds = inds′ isa Union{Int, CartesianIndex} ? (inds′,) : inds′
+    # `Tuple` because `CartesianIndex` can't be splatted. Deliberately not `LinearIndices`:
+    # indices outside of an infinite lattice's unit cell must not be bounds-checked
+    return Int[Base._to_linear_index(lattice, Tuple(ind)...) for ind in inds]
+end
+
 function canonicalize_indices!(indices, mpo)
     # swap non-sorted entries
     for i in 2:length(indices)
@@ -412,15 +411,6 @@ function canonicalize_indices!(indices, mpo)
         end
     end
     return indices, mpo
-end
-
-# yields the promoted tensortype of all tensors
-function _find_tensortype(nonzero_operators::AbstractArray)
-    return mapreduce(promote_type, nonzero_operators) do x
-        return mapreduce(promote_type, x; init = Base.Bottom) do y
-            return y isa AbstractTensorMap ? typeof(y) : Base.Bottom
-        end
-    end
 end
 
 """
@@ -501,54 +491,108 @@ function _proportionality(
     return λ
 end
 
-"""
-    _instantiate_operators(lattice, local_operators)
+# Turn every term `inds => O` into `indices => mpo`, with all MPOs of one concrete type: the
+# operators are promoted to a common scalar and storage type, and then bucketed by type (i.e. by
+# number of sites), such that the decomposition is compiled only once per bucket. This part
+# handles arbitrary collections of terms, and is therefore neither specialized nor inferred.
+Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(local_operators))
+    terms = collect(Any, local_operators)
+    types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O) in terms]
+    S = spacetype(first(types))
+    all(O -> spacetype(O) === S, types) ||
+        throw(ArgumentError("all operators should have the same spacetype"))
+    T = _mpo_tensortype(types)
 
-Instantiate all `local_operators` on `lattice`, decomposing every distinct operator into an MPO
-only once. Operators that are proportional to one another share a single decomposition, with
-the scalar factor absorbed into the final tensor. Terms that differ only in their prefactor
-thus end up with literally the same operators, and can share their virtual channels in
-[`_assign_channels!`](@ref) -- which the decomposition itself does not guarantee, as the SVDs
-of two proportional operators need not be related by that same scalar.
-"""
-function _instantiate_operators(lattice, local_operators)
-    representatives = Tuple{Any, Any, Any}[]
-    # A comprehension rather than `map`: all of the work happens in here, and type inference
-    # limits `map` calls that are nested within another `map` (JuliaLang/julia#64862).
-    return [
-        instantiate_operator(lattice, _decompose_once!(representatives, term))
-            for term in collect(local_operators)
-    ]
+    # repeated operators are promoted only once, such that they stay identical
+    promoted = IdDict{Any, Any}()
+    # one vector of terms per operator type, in order of appearance
+    category_types = Type[]
+    categories = Any[]
+    for (inds, O) in terms
+        O′ = get!(() -> Base.inferencebarrier(_promote_operator)(T, O), promoted, O)
+        i = findfirst(TO -> TO === typeof(O′), category_types)
+        if isnothing(i)
+            push!(category_types, typeof(O′))
+            push!(categories, Pair{Vector{Int}, typeof(O′)}[])
+            i = lastindex(categories)
+        end
+        push!(categories[i], _linear_indices(lattice, inds) => O′)
+    end
+
+    decomposed = Pair{Vector{Int}, FiniteMPO{T}}[]
+    for category in categories
+        append!(decomposed, Base.inferencebarrier(_decompose_category)(T, category))
+    end
+    return decomposed
 end
 
-# terms that are not supplied as an `inds => operator` pair -- e.g. a `LocalOperator` -- and
-# operators that the caller already decomposed into an MPO are passed along untouched
-_decompose_once!(representatives, term) = term
-function _decompose_once!(representatives, term::Pair)
-    inds, O = term
-    return inds => _decompose_once!(representatives, O)
+# The type of the MPO tensors for operators of the given types, or `nothing` if it can't be
+# determined from these types alone. Used both at runtime, and to infer the constructed type.
+function _mpo_tensortype(operator_types)
+    types = map(O -> O <: FiniteMPO ? eltype(O) : O, operator_types)
+    !isempty(types) && all(O -> isconcretetype(O) && O <: AbstractTensorMap, types) ||
+        return nothing
+    S = spacetype(first(types))
+    all(O -> spacetype(O) === S, types) || return nothing
+    E = mapreduce(scalartype, promote_type, types)
+    A = mapreduce(O -> similarstoragetype(O, E), promote_storagetype, types)
+    return tensormaptype(S, 2, 2, A)
 end
-function _decompose_once!(representatives, O::AbstractTensorMap)
-    # an operator that is handed in more than once -- the same object, as happens whenever a
-    # model reuses a single operator across its terms -- is recognised without any arithmetic
-    for (O_rep, _, mpo) in representatives
-        O === O_rep && return mpo
+
+# The type of the Hamiltonian constructed from terms of type `LO`, as far as it is determined by
+# that type, such that the constructors remain inferrable despite the barriers in between. This
+# is a pure function of types, which inference can therefore evaluate at compile time.
+Base.@assume_effects :foldable function _hamiltoniantype(::Type{H}, ::Type{LO}) where {H, LO}
+    T = _mpo_tensortype(_operator_types(LO))
+    return isnothing(T) ? H : H{jordanmpotensortype(T)}
+end
+_operator_types(::Type{T}) where {T <: Tuple} = map(_pair_valtype, fieldtypes(T))
+_operator_types(::Type{T}) where {T <: AbstractVector} = (_pair_valtype(eltype(T)),)
+_operator_types(::Type) = (Any,) # e.g. generators, whose eltype is unknown
+_pair_valtype(::Type{Pair{K, V}}) where {K, V} = V
+_pair_valtype(::Type) = Any
+
+_promote_operator(::Type{T}, O::FiniteMPO) where {T} =
+    O isa FiniteMPO{T} ? O : FiniteMPO(convert(Vector{T}, parent(O)))
+function _promote_operator(::Type{T}, O::AbstractTensorMap) where {T}
+    TO = tensormaptype(spacetype(T), numout(O), numin(O), storagetype(T))
+    return O isa TO ? O : copy!(TO(undef, space(O)), O)
+end
+
+# Decompose every operator of a single category into an MPO. Proportional operators are only
+# decomposed once, and share their MPO tensors with the scalar factor absorbed into the last one.
+# Terms that differ only in their prefactor can then share their virtual channels in
+# `_assign_channels!`, which the decompositions themselves do not guarantee: the SVDs of two
+# proportional operators need not be related by that same scalar.
+_decompose_category(::Type{T}, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}) where {T} = terms
+function _decompose_category(::Type{T}, terms::Vector{<:Pair{Vector{Int}}}) where {T}
+    operators = last.(terms)
+    mpos = similar(operators, FiniteMPO{T})
+    representatives = Int[]
+    norms² = real(scalartype(T))[]
+    for (k, O) in enumerate(operators)
+        # an operator that is handed in more than once is recognised without any arithmetic
+        r = findfirst(i -> operators[i] === O, representatives)
+        if !isnothing(r)
+            mpos[k] = mpos[representatives[r]]
+            continue
+        end
+        # otherwise every representative costs one inner product
+        n² = real(inner(O, O))
+        for (i, n²_i) in zip(representatives, norms²)
+            λ = _proportionality(O, operators[i]; norm_squared_new = n², norm_squared_old = n²_i)
+            isnothing(λ) && continue
+            Os = parent(mpos[i])
+            mpos[k] = isone(λ) ? mpos[i] :
+                FiniteMPO([j == lastindex(Os) ? λ * Os[j] : Os[j] for j in eachindex(Os)])
+            break
+        end
+        isassigned(mpos, k) && continue
+        mpos[k] = FiniteMPO(O)
+        push!(representatives, k)
+        push!(norms², n²)
     end
-    # otherwise every representative costs one inner product, with its own squared norm
-    # cached so that it is not recomputed for every term
-    norm_squared_new = real(inner(O, O))
-    for (O_rep, norm_squared_rep, mpo) in representatives
-        λ = _proportionality(
-            O, O_rep; norm_squared_new, norm_squared_old = norm_squared_rep
-        )
-        isnothing(λ) && continue
-        isone(λ) && return mpo
-        Os = parent(mpo)
-        return FiniteMPO([i == lastindex(Os) ? λ * Os[i] : Os[i] for i in eachindex(Os)])
-    end
-    mpo = FiniteMPO(O)
-    push!(representatives, (O, norm_squared_new, mpo))
-    return mpo
+    return [first(term) => mpo for (term, mpo) in zip(terms, mpos)]
 end
 
 """
@@ -647,26 +691,31 @@ function _find_first_mpotensor(Ws)
 end
 
 function FiniteMPOHamiltonian(lattice::AbstractArray{<:VectorSpace}, local_operators)
+    terms = _decompose_operators(lattice, local_operators)
+    # everything from here on is concretely typed, and is only inferred as such
+    H = Base.inferencebarrier(_finite_mpohamiltonian)(lattice, terms)
+    return H::_hamiltoniantype(FiniteMPOHamiltonian, typeof(local_operators))
+end
+function _finite_mpohamiltonian(
+        lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
+    ) where {T}
+    # partial sort by interaction range
+    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
+    sort!(local_mpos; by = x -> length(x[1]))
+
     # initialize vectors for storing the data
     # TODO: generalize to weird lattice types
-    # nonzero_keys = similar(lattice, Vector{NTuple{2,Int}})
-    # nonzero_opps = similar(lattice, Vector{Any})
+    TO = Union{T, scalartype(T)}
     nonzero_keys = Vector{Vector{NTuple{2, Int}}}(undef, length(lattice))
-    nonzero_opps = Vector{Vector{Any}}(undef, length(lattice))
+    nonzero_opps = Vector{Vector{TO}}(undef, length(lattice))
     for i in eachindex(nonzero_keys)
-        nonzero_keys[i] = []
-        nonzero_opps[i] = []
+        nonzero_keys[i] = NTuple{2, Int}[]
+        nonzero_opps[i] = TO[]
     end
-
-    # partial sort by interaction range
-    local_mpos = sort!(
-        _instantiate_operators(lattice, local_operators); by = x -> length(x[1])
-    )
 
     _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
 
     # construct the sparse MPO
-    T = _find_tensortype(nonzero_opps)
     S = spacetype(T)
 
     # avoid using one(S)
@@ -684,63 +733,53 @@ function FiniteMPOHamiltonian(lattice::AbstractArray{<:VectorSpace}, local_opera
         V = SumSpace(fill(_rightunit, n_channels))
         if n_channels > 2
             for ((key_L, key_R), O) in zip(nonzero_keys[i], nonzero_opps[i])
-                V[key_R == 0 ? end : key_R] = if O isa Number
-                    virtualsumspaces[i][key_L]
-                else
+                V[key_R == 0 ? end : key_R] = if O isa T
                     right_virtualspace(O)
+                else
+                    virtualsumspaces[i][key_L]
                 end
             end
         end
         virtualsumspaces[i + 1] = V
     end
 
-    # construct the tensor
     TW = jordanmpotensortype(T)
     Os = map(1:length(lattice)) do site
-        V = virtualsumspaces[site] * lattice[site] ←
-            lattice[site] * virtualsumspaces[site + 1]
-        O = TW(undef, V)
-
-        # Fill it
-        for ((key_L, key_R′), o) in zip(nonzero_keys[site], nonzero_opps[site])
-            key_R = key_R′ == 0 ? length(virtualsumspaces[site + 1]) : key_R′
-            O[key_L, 1, 1, key_R] += if o isa Number
-                iszero(o) && continue
-                τ = similar_braidingtensor(TW, eachspace(O)[key_L, 1, 1, key_R])
-                isone(o) ? τ : τ * o
-            else
-                o
-            end
-        end
-
-        return O
+        return _jordan_mpotensor(
+            TW, virtualsumspaces[site], lattice[site], virtualsumspaces[site + 1],
+            nonzero_keys[site], nonzero_opps[site]
+        )
     end
-
     return FiniteMPOHamiltonian(Os)
 end
 
 function InfiniteMPOHamiltonian(lattice′::AbstractArray{<:VectorSpace}, local_operators)
     lattice = PeriodicVector(lattice′)
+    terms = _decompose_operators(lattice, local_operators)
+    # everything from here on is concretely typed, and is only inferred as such
+    H = Base.inferencebarrier(_infinite_mpohamiltonian)(lattice, terms)
+    return H::_hamiltoniantype(InfiniteMPOHamiltonian, typeof(local_operators))
+end
+function _infinite_mpohamiltonian(
+        lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
+    ) where {T}
+    # partial sort by interaction range
+    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
+    sort!(local_mpos; by = x -> length(x[1]))
+
     # initialize vectors for storing the data
     # TODO: generalize to weird lattice types
-    # nonzero_keys = similar(lattice, Vector{NTuple{2,Int}})
-    # nonzero_opps = similar(lattice, Vector{Any})
+    TO = Union{T, scalartype(T)}
     nonzero_keys = PeriodicVector{Vector{NTuple{2, Int}}}(undef, length(lattice))
-    nonzero_opps = PeriodicVector{Vector{Any}}(undef, length(lattice))
+    nonzero_opps = PeriodicVector{Vector{TO}}(undef, length(lattice))
     for i in eachindex(nonzero_keys)
-        nonzero_keys[i] = []
-        nonzero_opps[i] = []
+        nonzero_keys[i] = NTuple{2, Int}[]
+        nonzero_opps[i] = TO[]
     end
-
-    # partial sort by interaction range
-    local_mpos = sort!(
-        _instantiate_operators(lattice, local_operators); by = x -> length(x[1])
-    )
 
     _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
 
     # construct the sparse MPO
-    T = _find_tensortype(nonzero_opps)
     S = spacetype(T)
 
     # construct the virtual spaces
@@ -762,10 +801,10 @@ function InfiniteMPOHamiltonian(lattice′::AbstractArray{<:VectorSpace}, local_
 
     # start by filling in tensors -> space information available
     for i in 1:length(lattice)
-        for j in findall(x -> x isa AbstractTensorMap, nonzero_opps[i])
+        for j in findall(x -> x isa T, nonzero_opps[i])
             key_L, key_R′ = nonzero_keys[i][j]
             key_R = key_R′ == 0 ? operator_size : key_R′
-            O = nonzero_opps[i][j]
+            O = nonzero_opps[i][j]::T
 
             if ismissing(virtualspaces[i - 1][key_L])
                 virtualspaces[i - 1][key_L] = left_virtualspace(O)
@@ -785,7 +824,7 @@ function InfiniteMPOHamiltonian(lattice′::AbstractArray{<:VectorSpace}, local_
     while ischanged
         ischanged = false
         for i in 1:length(lattice)
-            for j in findall(x -> !(x isa AbstractTensorMap), nonzero_opps[i])
+            for j in findall(x -> !(x isa T), nonzero_opps[i])
                 key_L, key_R′ = nonzero_keys[i][j]
                 key_R = key_R′ == 0 ? operator_size : key_R′
 
@@ -808,30 +847,31 @@ function InfiniteMPOHamiltonian(lattice′::AbstractArray{<:VectorSpace}, local_
         return SumSpace(collect(S, V))
     end
 
-    # construct the tensor
     TW = jordanmpotensortype(T)
     Os = map(1:length(lattice)) do site
-        V = virtualsumspaces[site - 1] * lattice[site] ←
-            lattice[site] * virtualsumspaces[site]
-        O = TW(undef, V)
-
-        # Fill it
-        for ((key_L, key_R′), o) in zip(nonzero_keys[site], nonzero_opps[site])
-            key_R = key_R′ == 0 ? length(virtualspaces[site]) : key_R′
-            O[key_L, 1, 1, key_R] += if o isa Number
-                iszero(o) && continue
-
-                τ = similar_braidingtensor(TW, eachspace(O)[key_L, 1, 1, key_R])
-                isone(o) ? τ : τ * o
-            else
-                o
-            end
-        end
-
-        return O
+        return _jordan_mpotensor(
+            TW, virtualsumspaces[site - 1], lattice[site], virtualsumspaces[site],
+            nonzero_keys[site], nonzero_opps[site]
+        )
     end
-
     return InfiniteMPOHamiltonian(PeriodicArray(Os))
+end
+
+# Construct the Jordan block MPO tensor with the given virtual and physical spaces, from the
+# operators `opps` placed on the channels `keys`. Shared between the finite and infinite case.
+function _jordan_mpotensor(::Type{TW}, V_left, P, V_right, keys, opps) where {TW}
+    O = TW(undef, V_left * P ← P * V_right)
+    for ((key_L, key_R′), o) in zip(keys, opps)
+        key_R = key_R′ == 0 ? length(V_right) : key_R′
+        O[key_L, 1, 1, key_R] += if o isa scalartype(TW)
+            iszero(o) && continue
+            τ = similar_braidingtensor(TW, eachspace(O)[key_L, 1, 1, key_R])
+            isone(o) ? τ : τ * o
+        else
+            o
+        end
+    end
+    return O
 end
 
 function FiniteMPOHamiltonian(lattice::AbstractArray{<:VectorSpace}, local_operators::Pair...)
