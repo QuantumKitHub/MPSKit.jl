@@ -4,7 +4,7 @@
 Environment manager for `FiniteMPS` and `WindowMPS`. This structure is responsible for automatically checking
 if the queried environment is still correctly cached and if not recalculates.
 """
-struct FiniteEnvironments{A, B, C, D, H} <: AbstractMPSEnvironments
+struct FiniteEnvironments{A, B, C, D, H, S <: EnvironmentStorage} <: AbstractMPSEnvironments
     above::A
 
     operator::B #the operator
@@ -16,6 +16,8 @@ struct FiniteEnvironments{A, B, C, D, H} <: AbstractMPSEnvironments
     GRs::Vector{D}
 
     halves::H # prepared halves of the effective Hamiltonians, see `lefthalf`
+
+    storage::S # where `GLs` and `GRs` live
 end
 
 """
@@ -46,22 +48,28 @@ with environments of type `G`, or `nothing` if `operator` has no prepared halves
 """
 environment_halves(operator, G, N) = nothing
 
-function initialize_environments(below::AbstractFiniteMPS, operator, above, leftstart, rightstart)
+function initialize_environments(
+        below::AbstractFiniteMPS, operator, above, leftstart, rightstart;
+        storage::EnvironmentStorage = MemoryStorage()
+    )
     above = above === below ? nothing : above
     N = length(below)
-    leftenvs = [i == 0 ? leftstart : similar(leftstart) for i in 0:N]
-    rightenvs = [i == N ? rightstart : similar(rightstart) for i in 0:N]
+    storage = owned_storage(storage)
+    leftstart = instorage(storage, leftstart)
+    rightstart = instorage(storage, rightstart)
+    leftenvs = [i == 0 ? leftstart : similar_instorage(storage, leftstart) for i in 0:N]
+    rightenvs = [i == N ? rightstart : similar_instorage(storage, rightstart) for i in 0:N]
 
     t = similar(below.AL[1])
     halves = environment_halves(operator, eltype(leftenvs), N)
     return FiniteEnvironments(
-        above, operator, fill(t, N), fill(t, N), leftenvs, rightenvs, halves
+        above, operator, fill(t, N), fill(t, N), leftenvs, rightenvs, halves, storage
     )
 end
 
 function environments(
         below::FiniteMPS{S}, operator::Union{FiniteMPO, FiniteMPOHamiltonian}, above;
-        leftstart = nothing, rightstart = nothing
+        leftstart = nothing, rightstart = nothing, storage::EnvironmentStorage = MemoryStorage()
     ) where {S}
     N = length(below)
     if isnothing(leftstart)
@@ -76,16 +84,17 @@ function environments(
         Vr_top = isnothing(above) ? right_virtualspace(below, N) : right_virtualspace(above, N)
         rightstart = isomorphism(storagetype(S), Vr_top ⊗ Vr_mid ← Vr_bot)
     end
-    return initialize_environments(below, operator, above, leftstart, rightstart)
+    return initialize_environments(below, operator, above, leftstart, rightstart; storage)
 end
 function environments(
         below::WindowMPS, operator::Union{InfiniteMPOHamiltonian, InfiniteMPO}, above;
         lenvs = environments(below.left_gs, operator, below.left_gs),
         renvs = environments(below.right_gs, operator, below.right_gs),
         leftstart = copy(lenvs.GLs[1]),
-        rightstart = copy(renvs.GRs[end])
+        rightstart = copy(renvs.GRs[end]),
+        storage::EnvironmentStorage = MemoryStorage()
     )
-    return initialize_environments(below, operator, above, leftstart, rightstart)
+    return initialize_environments(below, operator, above, leftstart, rightstart; storage)
 end
 function environments(
         below::WindowMPS, O::WindowMPOHamiltonian, above = nothing;
@@ -94,31 +103,66 @@ function environments(
         # `squaredenvs`), we must not trigger the infinite fixed-point solve, which need not
         # converge for e.g. `conj(H) * H`.
         leftstart = copy(environments(below.left_gs, O.left_ham, below.left_gs).GLs[1]),
-        rightstart = copy(environments(below.right_gs, O.right_ham, below.right_gs).GRs[end])
+        rightstart = copy(environments(below.right_gs, O.right_ham, below.right_gs).GRs[end]),
+        storage::EnvironmentStorage = MemoryStorage()
     )
-    return initialize_environments(below, O.finite_ham, above, leftstart, rightstart)
+    return initialize_environments(below, O.finite_ham, above, leftstart, rightstart; storage)
 end
 
-environments(below::S, above::S) where {S <: Union{FiniteMPS, WindowMPS}} =
-    environments(below, nothing, above)
-function environments(below::S, ::Nothing, above::S) where {S <: Union{FiniteMPS, WindowMPS}}
+environments(below::S, above::S; kwargs...) where {S <: Union{FiniteMPS, WindowMPS}} =
+    environments(below, nothing, above; kwargs...)
+function environments(
+        below::S, ::Nothing, above::S; storage::EnvironmentStorage = MemoryStorage()
+    ) where {S <: Union{FiniteMPS, WindowMPS}}
     S isa WindowMPS &&
         (above.left_gs == below.left_gs || throw(ArgumentError("left gs differs")))
     S isa WindowMPS &&
         (above.right_gs == below.right_gs || throw(ArgumentError("right gs differs")))
 
     ops = fill(nothing, length(below))
-    return initialize_environments(below, ops, above, l_LL(above), r_RR(above))
+    return initialize_environments(below, ops, above, l_LL(above), r_RR(above); storage)
 end
 
 function environments(
-        state::Union{FiniteMPS, WindowMPS}, operator::ProjectionOperator, above = nothing
+        state::Union{FiniteMPS, WindowMPS}, operator::ProjectionOperator, above = nothing;
+        storage::EnvironmentStorage = MemoryStorage()
     )
     @plansor leftstart[-1; -2 -3 -4] := l_LL(operator.ket)[-3; -4] * l_LL(operator.ket)[-1; -2]
     @plansor rightstart[-1; -2 -3 -4] := r_RR(operator.ket)[-1; -2] * r_RR(operator.ket)[-3; -4]
     return initialize_environments(
-        state, fill(nothing, length(state)), operator.ket, leftstart, rightstart
+        state, fill(nothing, length(state)), operator.ket, leftstart, rightstart; storage
     )
+end
+
+function compact_environments!(envs::FiniteEnvironments; kwargs...)
+    compacted = compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
+    # the prepared halves may still refer to the previous buffer
+    compacted && reset_halves!(envs.halves)
+    return compacted
+end
+
+reset_halves!(::Nothing) = nothing
+function reset_halves!(halves)
+    for h in (halves.AC, halves.AC2)
+        foreach(x -> fill!(x, nothing), (h.left, h.right, h.lsources, h.rsources))
+    end
+    return nothing
+end
+
+# the environment at `site` was overwritten, so the halves that were prepared from it are stale
+invalidate_lefthalves!(::Nothing, site) = nothing
+invalidate_righthalves!(::Nothing, site) = nothing
+function invalidate_lefthalves!(halves, site)
+    checkbounds(Bool, halves.AC.lsources, site) || return nothing
+    halves.AC.lsources[site] = nothing
+    halves.AC2.lsources[site] = nothing
+    return nothing
+end
+function invalidate_righthalves!(halves, site)
+    checkbounds(Bool, halves.AC.rsources, site) || return nothing
+    halves.AC.rsources[site] = nothing
+    halves.AC2.rsources[site] = nothing
+    return nothing
 end
 
 #notify the cache that we updated in-place, so it should invalidate the dependencies
@@ -149,9 +193,11 @@ function rightenv(
         #we need to recalculate
         for j in a:-1:(ind + 1)
             above = isnothing(ca.above) ? state.AR[j] : ca.above.AR[j]
-            ca.GRs[j] = TransferMatrix(
+            GR = TransferMatrix(
                 above, ca.operator[j], state.AR[j]; backend, allocator
             ) * ca.GRs[j + 1]
+            setslot!(ca.storage, ca.GRs, j, GR)
+            invalidate_righthalves!(ca.halves, j - 1) # `GRs[j]` is `rightenv(ca, j - 1)`
             ca.rdependencies[j] = state.AR[j]
         end
     end
@@ -179,9 +225,11 @@ function leftenv(
         #we need to recalculate
         for j in a:(ind - 1)
             above = isnothing(ca.above) ? state.AL[j] : ca.above.AL[j]
-            ca.GLs[j + 1] = ca.GLs[j] * TransferMatrix(
+            GL = ca.GLs[j] * TransferMatrix(
                 above, ca.operator[j], state.AL[j]; backend, allocator
             )
+            setslot!(ca.storage, ca.GLs, j + 1, GL)
+            invalidate_lefthalves!(ca.halves, j + 1)
             ca.ldependencies[j] = state.AL[j]
         end
     end

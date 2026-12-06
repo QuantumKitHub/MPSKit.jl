@@ -228,7 +228,9 @@ end
 # `t + dt / 2 → t + dt`
 function _timestep!(alg, state::TimeStepState{<:AbstractFiniteMPS})
     state = sweep!(alg, state, Val(:right))
-    return sweep!(alg, state, Val(:left))
+    state = sweep!(alg, state, Val(:left))
+    compact_environments!(state.envs)
+    return state
 end
 
 function local_update!(site, direction::Val, ψ, alg::TDVP, state::TimeStepState)

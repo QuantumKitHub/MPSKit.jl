@@ -434,3 +434,37 @@ function compact!(storage::DiskStorage, slots; force::Bool = false)
         return true
     end
 end
+
+# Use in environments
+# -------------------
+# `MemoryStorage` keeps the plain behaviour of rebinding the entries of the environments, while
+# `DiskStorage` has to write into existing tensors, such that they stay within its buffer.
+
+# The storage of a new environments object, given the `storage` that was requested. A buffer is
+# compacted based on the tensors of a single owner, so each environments object gets its own.
+owned_storage(storage::MemoryStorage) = storage
+owned_storage(storage::DiskStorage) =
+    DiskStorage(; storage.dir, sizehint = length(storage.buffer))
+
+# `t`, moved into `storage`
+instorage(::MemoryStorage, t) = t
+instorage(storage::DiskStorage, t) = materialize(storage, t)
+
+# an uninitialized tensor like `t`, in `storage`
+similar_instorage(::MemoryStorage, t) = similar(t)
+similar_instorage(storage::DiskStorage, t) = allocate_tensor(storage, typeof(t), space(t))
+
+# Set `slots[i]` to `x`. For `DiskStorage` the data is copied into the tensor that is already
+# there, such that anyone who holds on to that tensor sees it change.
+setslot!(::MemoryStorage, slots, i, x) = (slots[i] = x)
+function setslot!(storage::DiskStorage, slots, i, x)
+    x′ = convert(eltype(slots), x)
+    y = slots[i]
+    y === x′ && return y
+    if space(y) == space(x′)
+        copy!(y, x′)
+    else
+        slots[i] = materialize(storage, x′)
+    end
+    return slots[i]
+end

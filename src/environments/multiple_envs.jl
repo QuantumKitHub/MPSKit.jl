@@ -76,3 +76,7 @@ function transfer_leftenv!(
     end
     return envs
 end
+
+function compact_environments!(envs::MultipleEnvironments; kwargs...)
+    return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)
+end

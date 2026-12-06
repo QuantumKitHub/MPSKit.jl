@@ -8,12 +8,21 @@ T_BR[i] * GRs[i] + T_LR[i] * GBRs[i] = GBRs[i - 1]
 ```
 where `T_BL`, `T_BR`, `T_RL` and `T_LR` are the (regularized) transfer matrix operators on a given site for `B-O-AL`, `B-O-AR`, `AR-O-AL` and `AL-O-AR` respectively.
 """
-struct InfiniteQPEnvironments{A, B} <: AbstractMPSEnvironments
+struct InfiniteQPEnvironments{A, B, S <: EnvironmentStorage} <: AbstractMPSEnvironments
     leftBenvs::PeriodicVector{A}
     rightBenvs::PeriodicVector{A}
 
     leftenvs::B
     rightenvs::B
+
+    storage::S # where `leftBenvs` and `rightBenvs` live
+end
+InfiniteQPEnvironments(leftBenvs, rightBenvs, leftenvs, rightenvs) =
+    InfiniteQPEnvironments(leftBenvs, rightBenvs, leftenvs, rightenvs, MemoryStorage())
+
+function compact_environments!(envs::InfiniteQPEnvironments; kwargs...)
+    # `leftenvs` and `rightenvs` own their storage
+    return compact!(envs.storage, tensor_slots(envs.leftBenvs, envs.rightBenvs); kwargs...)
 end
 
 Base.length(envs::InfiniteQPEnvironments) = length(envs.leftenvs)
@@ -29,24 +38,25 @@ function environments(
         exci::Union{InfiniteQP, MultilineQP}, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian, MultilineMPO}, above = exci;
         lenvs = environments(exci.left_gs, operator, exci.left_gs), renvs = istopological(exci) ? environments(exci.right_gs, operator, exci.right_gs) : lenvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        kwargs...
+        storage::EnvironmentStorage = MemoryStorage(), kwargs...
     )
     # `backend` and `scheduler` are named explicitly so that they are not swept into
     # `environment_alg`'s keyword arguments, which describe the linear solver. Same
     # convention as `recalculate!`.
     alg = environment_alg(exci, operator, above; kwargs...)
-    return environments(exci, operator, above, alg; lenvs, renvs, backend, scheduler)
+    return environments(exci, operator, above, alg; lenvs, renvs, backend, scheduler, storage)
 end
 
 function environments(
         qp::MultilineQP, operator::MultilineMPO, above, alg; lenvs, renvs = lenvs,
-        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[]
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
+        storage::EnvironmentStorage = MemoryStorage()
     )
     (rows = size(qp, 1)) == size(operator, 1) || throw(ArgumentError("Incompatible sizes"))
     envs = map(1:rows) do row
         return environments(
             qp[row], operator[row], qp[row], alg; lenvs = lenvs[row], renvs = renvs[row],
-            backend, scheduler
+            backend, scheduler, storage
         )
     end
     return Multiline(PeriodicVector(envs))
@@ -54,13 +64,18 @@ end
 
 # `envs`: environments of a previous excitation of the same structure, whose storage is reused
 # `allocators`: a dedicated scratch allocator for each of the two halves, kept by the caller
-function _qp_benvs(exci, H, lenvs, renvs, envs)
+function _qp_benvs(exci, H, lenvs, renvs, envs, storage)
     if isnothing(envs)
-        lBs = PeriodicVector([allocate_GBL(exci, H, exci, i) for i in 1:length(exci)])
-        rBs = PeriodicVector([allocate_GBR(exci, H, exci, i) for i in 1:length(exci)])
-        return InfiniteQPEnvironments(lBs, rBs, lenvs, renvs)
+        storage = owned_storage(storage)
+        lBs = PeriodicVector(
+            [similar_instorage(storage, allocate_GBL(exci, H, exci, i)) for i in 1:length(exci)]
+        )
+        rBs = PeriodicVector(
+            [similar_instorage(storage, allocate_GBR(exci, H, exci, i)) for i in 1:length(exci)]
+        )
+        return InfiniteQPEnvironments(lBs, rBs, lenvs, renvs, storage)
     end
-    return InfiniteQPEnvironments(envs.leftBenvs, envs.rightBenvs, lenvs, renvs)
+    return InfiniteQPEnvironments(envs.leftBenvs, envs.rightBenvs, lenvs, renvs, envs.storage)
 end
 _half_allocator(exci, ::Nothing, half) = default_allocator(exci.left_gs, SerialScheduler())
 _half_allocator(exci, allocators, half) = allocators[half]
@@ -68,10 +83,10 @@ _half_allocator(exci, allocators, half) = allocators[half]
 function environments(
         exci::InfiniteQP, H::InfiniteMPOHamiltonian, above, alg; lenvs, renvs = lenvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        allocators = nothing, envs = nothing
+        allocators = nothing, envs = nothing, storage::EnvironmentStorage = MemoryStorage()
     )
     solver = resolve_environment_solver(alg, exci, H, exci)
-    envs = _qp_benvs(exci, H, lenvs, renvs, envs)
+    envs = _qp_benvs(exci, H, lenvs, renvs, envs, storage)
 
     # concurrency depends on scheduler, but each half takes its own dedicated scratch allocator
     tforeach(1:2; scheduler) do half
@@ -83,6 +98,7 @@ function environments(
         end
         return nothing
     end
+    compact_environments!(envs)
 
     return envs
 end
@@ -118,24 +134,23 @@ function compute_leftenvs!(
     # push through unitcell to obtain the inhomogeneity
     zerovector!(lBs[1])
     for pos in 1:length(exci)
-        lBs[pos + 1] = lBs[pos] * TransferMatrix(AR[pos], H[pos], AL[pos]; backend, allocator) /
+        GBL = lBs[pos] * TransferMatrix(AR[pos], H[pos], AL[pos]; backend, allocator) /
             cis(exci.momentum)
-        lBs[pos + 1] += leftenv(lenvs, pos, exci.left_gs; backend, allocator) *
+        GBL += leftenv(lenvs, pos, exci.left_gs; backend, allocator) *
             TransferMatrix(exci[pos], H[pos], AL[pos]; backend, allocator) / cis(exci.momentum)
-        regularize_GBL!(lBs[pos + 1], exci, ids, pos)
+        setslot!(envs.storage, lBs, pos + 1, regularize_GBL!(GBL, exci, ids, pos))
     end
 
     # solve the fixed point equation
-    lBs[1] = left_excitation_transfer_system(
-        lBs[1], H, exci; solver = alg, backend, allocator
-    )
+    GBL = left_excitation_transfer_system(lBs[1], H, exci; solver = alg, backend, allocator)
+    setslot!(envs.storage, lBs, 1, GBL)
 
     # push the solution through the unitcell
     lB_cur = lBs[1]
     for i in 1:(length(exci) - 1)
         lB_cur = lB_cur * TransferMatrix(AR[i], H[i], AL[i]; backend, allocator) / cis(exci.momentum)
         regularize_GBL!(lB_cur, exci, ids, i)
-        lBs[i + 1] += lB_cur
+        setslot!(envs.storage, lBs, i + 1, lBs[i + 1] + lB_cur)
     end
 
     return envs
@@ -152,24 +167,23 @@ function compute_rightenvs!(
     # push through unitcell to obtain the inhomogeneity
     zerovector!(rBs[end])
     for pos in length(exci):-1:1
-        rBs[pos - 1] = TransferMatrix(AL[pos], H[pos], AR[pos]; backend, allocator) *
+        GBR = TransferMatrix(AL[pos], H[pos], AR[pos]; backend, allocator) *
             rBs[pos] * cis(exci.momentum)
-        rBs[pos - 1] += TransferMatrix(exci[pos], H[pos], AR[pos]; backend, allocator) *
+        GBR += TransferMatrix(exci[pos], H[pos], AR[pos]; backend, allocator) *
             rightenv(renvs, pos, exci.right_gs; backend, allocator) * cis(exci.momentum)
-        regularize_GBR!(rBs[pos - 1], exci, ids, pos)
+        setslot!(envs.storage, rBs, pos - 1, regularize_GBR!(GBR, exci, ids, pos))
     end
 
     # solve the fixed point equation
-    rBs[end] = right_excitation_transfer_system(
-        rBs[end], H, exci; solver = alg, backend, allocator
-    )
+    GBR = right_excitation_transfer_system(rBs[end], H, exci; solver = alg, backend, allocator)
+    setslot!(envs.storage, rBs, lastindex(rBs), GBR)
 
     # push the solution through the unitcell
     rB_cur = rBs[end]
     for i in length(exci):-1:2
         rB_cur = TransferMatrix(AL[i], H[i], AR[i]; backend, allocator) * rB_cur * cis(exci.momentum)
         regularize_GBR!(rB_cur, exci, ids, i)
-        rBs[i - 1] += rB_cur
+        setslot!(envs.storage, rBs, i - 1, rBs[i - 1] + rB_cur)
     end
 
     return envs
@@ -179,7 +193,8 @@ function environments(
         exci::FiniteQP, H::FiniteMPOHamiltonian, above = exci, alg = nothing;
         lenvs = environments(exci.left_gs, H, exci.left_gs),
         renvs = istopological(exci) ? environments(exci.right_gs, H, exci.right_gs) : lenvs,
-        backend::AbstractBackend = DefaultBackend(), allocators = nothing, envs = nothing
+        backend::AbstractBackend = DefaultBackend(), allocators = nothing, envs = nothing,
+        storage::EnvironmentStorage = MemoryStorage()
     )
     # the sweeps below are serial, so a single allocator serves the whole chain
     allocator = _half_allocator(exci, allocators, 1)
@@ -189,35 +204,38 @@ function environments(
 
     #construct lBE
     # TODO: should not have to be periodic
-    lBs = PeriodicVector([allocate_GBL(exci, H, exci, i) for i in 1:length(exci)])
-    rBs = PeriodicVector([allocate_GBR(exci, H, exci, i) for i in 1:length(exci)])
+    envs = _qp_benvs(exci, H, lenvs, renvs, envs, storage)
+    lBs, rBs = envs.leftBenvs, envs.rightBenvs
 
     zerovector!(lBs[1])
     for pos in 1:(length(exci) - 1)
-        lBs[pos + 1] = lBs[pos] * TransferMatrix(AR[pos], H[pos], AL[pos]; backend, allocator)
-        lBs[pos + 1] += leftenv(lenvs, pos, exci.left_gs) *
+        GBL = lBs[pos] * TransferMatrix(AR[pos], H[pos], AL[pos]; backend, allocator)
+        GBL += leftenv(lenvs, pos, exci.left_gs) *
             TransferMatrix(exci[pos], H[pos], AL[pos]; backend, allocator)
+        setslot!(envs.storage, lBs, pos + 1, GBL)
     end
 
     zerovector!(rBs[end])
     for pos in length(exci):-1:2
-        rBs[pos - 1] = TransferMatrix(AL[pos], H[pos], AR[pos]; backend, allocator) * rBs[pos]
-        rBs[pos - 1] += TransferMatrix(exci[pos], H[pos], AR[pos]; backend, allocator) *
+        GBR = TransferMatrix(AL[pos], H[pos], AR[pos]; backend, allocator) * rBs[pos]
+        GBR += TransferMatrix(exci[pos], H[pos], AR[pos]; backend, allocator) *
             rightenv(renvs, pos, exci.right_gs)
+        setslot!(envs.storage, rBs, pos - 1, GBR)
     end
+    compact_environments!(envs)
 
-    return InfiniteQPEnvironments(lBs, rBs, lenvs, renvs)
+    return envs
 end
 
 function environments(
         exci::InfiniteQP, O::InfiniteMPO, above, alg; lenvs, renvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        allocators = nothing, envs = nothing
+        allocators = nothing, envs = nothing, storage::EnvironmentStorage = MemoryStorage()
     )
     istopological(exci) &&
         @warn "there is a phase ambiguity in topologically nontrivial statmech excitations"
     solver = resolve_environment_solver(alg, exci, O, exci)
-    envs = _qp_benvs(exci, O, lenvs, renvs, envs)
+    envs = _qp_benvs(exci, O, lenvs, renvs, envs, storage)
 
     # concurrency depends on scheduler, but each half takes its own dedicated scratch allocator
     tforeach(1:2; scheduler) do half
@@ -229,6 +247,7 @@ function environments(
         end
         return nothing
     end
+    compact_environments!(envs)
 
     return envs
 end
@@ -256,7 +275,7 @@ function compute_leftenvs!(
         gbl += leftenv(lenvs, col, left_gs) *
             TransferMatrix(exci[col], O[col], left_gs.AL[col]; backend, allocator)
         gbl *= regularization[col] * cis(-exci.momentum)
-        GBL[col + 1] = gbl
+        setslot!(envs.storage, GBL, col + 1, gbl)
     end
 
     # solve the fixed point equation
@@ -269,10 +288,11 @@ function compute_leftenvs!(
         T_RL = regularize(T_RL, lvec, rvec)
     end
 
-    GBL[1], convhist = linsolve(
+    GBL₁, convhist = linsolve(
         flip(T_RL), gbl, gbl, alg, 1,
         -cis(-length(exci) * exci.momentum) * prod(regularization)
     )
+    setslot!(envs.storage, GBL, 1, GBL₁)
     convhist.converged == 0 &&
         @warn "GBL failed to converge: normres = $(convhist.normres)"
 
@@ -282,7 +302,7 @@ function compute_leftenvs!(
         left_cur = regularization[col] * left_cur *
             TransferMatrix(right_gs.AR[col], O[col], left_gs.AL[col]; backend, allocator) *
             cis(-exci.momentum)
-        GBL[col + 1] += left_cur
+        setslot!(envs.storage, GBL, col + 1, GBL[col + 1] + left_cur)
     end
 
     return envs
@@ -310,7 +330,7 @@ function compute_rightenvs!(
         gbr += TransferMatrix(exci[col], O[col], right_gs.AR[col]; backend, allocator) *
             rightenv(renvs, col, right_gs)
         gbr *= regularization[col] * cis(exci.momentum)
-        GBR[col - 1] = gbr
+        setslot!(envs.storage, GBR, col - 1, gbr)
     end
 
     # solve the fixed point equation
@@ -323,10 +343,11 @@ function compute_rightenvs!(
         T_LR = regularize(T_LR, lvec, rvec)
     end
 
-    GBR[end], convhist = linsolve(
+    GBRₙ, convhist = linsolve(
         T_LR, gbr, gbr, alg, 1,
         -cis(length(exci) * exci.momentum) * prod(regularization)
     )
+    setslot!(envs.storage, GBR, lastindex(GBR), GBRₙ)
     convhist.converged == 0 &&
         @warn "GBR failed to converge: normres = $(convhist.normres)"
 
@@ -335,7 +356,7 @@ function compute_rightenvs!(
     for col in reverse(2:length(exci))
         right_cur = TransferMatrix(left_gs.AL[col], O[col], right_gs.AR[col]; backend, allocator) *
             right_cur * cis(exci.momentum) * regularization[col]
-        GBR[col - 1] += right_cur
+        setslot!(envs.storage, GBR, col - 1, GBR[col - 1] + right_cur)
     end
 
     return envs
