@@ -10,6 +10,8 @@ using MPSKit
 using TensorKit
 using TensorKit: ℙ
 using Random
+using TensorKitTensors.HubbardOperators: e_hopping, ud_num
+using TensorKitTensors.SpinOperators: S_exchange
 
 spacelist = if fast_tests
     [(ℙ^4, ℙ^3)]
@@ -348,4 +350,150 @@ end
     @test envs′ === envs
     @test dim(left_virtualspace(ψ′[1], 1)) > 4
     @test leading_eigenvalue(ψ′, O, envs′) ≈ leading_eigenvalue(ψ′, O)
+end
+
+# SVD3SExpand
+# -----------
+# Hamiltonians with next-nearest neighbour terms (so the MPO has a nontrivial virtual space with
+# identity strings), for a trivial symmetry, bosonic SU(2) (spin 1) and fermionic SU(2) (Hubbard at half
+# filling, in which every physical sector flips the class `isodd(n + 2s)`, so that the two classes
+# alternate along the bonds of a two-site unit cell).
+const FU1SU2 = FermionParity ⊠ U1Irrep ⊠ SU2Irrep
+
+function svd3s_case(name, T, L)
+    return if name == "trivial"
+        nn = rand(T, ℂ^2 ⊗ ℂ^2, ℂ^2 ⊗ ℂ^2)
+        nn += nn'
+        H = InfiniteMPOHamiltonian(
+            fill(ℂ^2, L), ((i, i + 1) => nn for i in 1:L)..., ((i, i + 2) => 0.3 * nn for i in 1:L)...
+        )
+        H, InfiniteMPS(fill(ℂ^2, L), fill(ℂ^2, L))
+    elseif name == "SU(2)"
+        P = Rep[SU₂](1 => 1)
+        SS = S_exchange(T, SU2Irrep; spin = 1)
+        H = InfiniteMPOHamiltonian(
+            fill(P, L), ((i, i + 1) => SS for i in 1:L)..., ((i, i + 2) => 0.3 * SS for i in 1:L)...
+        )
+        V = Rep[SU₂](0 => 2, 1 => 2, 2 => 1)
+        H, InfiniteMPS(fill(P, L), fill(V, L))
+    else
+        hop = e_hopping(T, U1Irrep, SU2Irrep)
+        nud = ud_num(T, U1Irrep, SU2Irrep)
+        P = space(nud, 1)
+        H = InfiniteMPOHamiltonian(
+            fill(P, L),
+            ((i, i + 1) => -hop for i in 1:L)..., ((i, i + 2) => -0.3 * hop for i in 1:L)...,
+            ((i,) => 4 * nud for i in 1:L)...
+        )
+        H = MPSKit.add_physical_charge(H, fill(FU1SU2(1, 1, 0), L))
+        class(i) = L == 1 ? nothing : isodd(i)
+        Vs = [
+            Vect[FU1SU2](
+                    (
+                        FU1SU2(isodd(n), n, s) => 1 for n in -1:1 for s in (0, 1 // 2)
+                            if isnothing(class(i)) || isodd(n + Int(2s)) == class(i)
+                    )...
+                ) for i in 1:L
+        ]
+        H, InfiniteMPS(collect(physicalspace(H)), Vs)
+    end
+end
+
+@testset "SVD3SExpand $name, $T, unit cell $L, wrap $wrap" for name in ("trivial", "SU(2)", "fermionic SU(2)"),
+        T in (Float64, ComplexF64), L in (1, 2), wrap in (true, false)
+    Random.seed!(2468)
+    H, ψ = svd3s_case(name, T, L)
+    envs = environments(ψ, H, ψ)
+    E = sum(expectation_value(ψ, H, envs))
+    alg = SVD3SExpand(; add_rank = 3, oversampling = 2, wrap)
+    ψ′, envs′ = changebonds(ψ, H, alg, envs)
+
+    # the bond dimension grows, but stays within what the physical spaces allow
+    @test all(i -> left_virtualspace(ψ, i) ≾ left_virtualspace(ψ′, i), 1:L)
+    @test any(i -> dim(left_virtualspace(ψ′, i)) > dim(left_virtualspace(ψ, i)), 1:L)
+    @test all(i -> MPSKit.isfullrank(ψ′.AL[i]) && MPSKit.isfullrank(ψ′.AR[i]), 1:L)
+    @test all(
+        i -> dim(left_virtualspace(ψ′, i)) ≤ dim(left_virtualspace(ψ, i)) + 2 * alg.add_rank, 1:L
+    )
+    @test scalartype(ψ′) == scalartype(ψ)
+    @test norm(ψ′) ≈ 1
+
+    # the state is only changed by the noise padding, and the returned environments are valid
+    E′ = sum(expectation_value(ψ′, H, envs′))
+    @test real(E′) ≈ real(E) atol = 1.0e-5
+    @test E′ ≈ sum(expectation_value(ψ′, H)) atol = 1.0e-8
+
+    # the environments of the caller are left alone
+    @test sum(expectation_value(ψ, H, envs)) ≈ E
+end
+
+@testset "SVD3SExpand is reproducible from the global RNG" begin
+    H, ψ = svd3s_case("SU(2)", ComplexF64, 2)
+    alg = SVD3SExpand(; add_rank = 2, oversampling = 1)
+    Random.seed!(1)
+    ψ₁, = changebonds(ψ, H, alg)
+    Random.seed!(1)
+    ψ₂, = changebonds(ψ, H, alg)
+    @test dot(ψ₁, ψ₂) ≈ 1
+    @test all(i -> left_virtualspace(ψ₁, i) == left_virtualspace(ψ₂, i), 1:2)
+end
+
+@testset "SVD3SExpand limits the number of added directions" begin
+    H, ψ = svd3s_case("trivial", Float64, 1)
+    # one direction per pass at most, from a sketch that is narrower than the complement
+    for alg in (
+            SVD3SExpand(; add_rank = 1, oversampling = 0),
+            SVD3SExpand(; add_rank = 1, sketch_per_sector = 1),
+        )
+        ψ′, = changebonds(ψ, H, alg)
+        @test dim(left_virtualspace(ψ, 1)) < dim(left_virtualspace(ψ′, 1)) ≤ dim(left_virtualspace(ψ, 1)) + 2
+    end
+    # a very large rank only adds what the complement holds
+    ψ′, = changebonds(ψ, H, SVD3SExpand(; add_rank = 100))
+    @test MPSKit.isfullrank(ψ′.AL[1]) && MPSKit.isfullrank(ψ′.AR[1])
+end
+
+@testset "SVD3SExpand, then VUMPS: $name" for name in ("trivial", "SU(2)", "fermionic SU(2)")
+    Random.seed!(1357)
+    L = 2
+    H, ψ = svd3s_case(name, ComplexF64, L)
+    vumps = VUMPS(; tol = 1.0e-8, maxiter = 200, verbosity = 0)
+    ψ₀, envs₀, = find_groundstate(ψ, H, vumps)
+    E₀ = sum(expectation_value(ψ₀, H, envs₀))
+    energy(ψ) = real(sum(expectation_value(ψ, H)))
+
+    results = map(
+        [
+            "SVD3SExpand" => SVD3SExpand(; add_rank = 4, oversampling = 2),
+            "SketchedExpand" => SketchedExpand(; trunc = truncrank(4), oversampling = 2),
+            "OptimalExpand" => OptimalExpand(; trunc = truncrank(4)),
+        ]
+    ) do (_, alg)
+        ψ′, envs′ = changebonds(ψ₀, H, alg, envs₀)
+        # the expanded state is not worse than the starting point, beyond the noise
+        @test energy(ψ′) ≤ real(E₀) + 1.0e-5
+        ψ″, = find_groundstate(ψ′, H, vumps, envs′)
+        @test energy(ψ″) ≤ real(E₀) + 1.0e-8
+        return energy(ψ″)
+    end
+    # VUMPS after SVD3SExpand ends up at an energy that is as good as after the other expanders.
+    # The algorithms do not add the same directions (so not the same dimension either), and the
+    # bond dimension is small, so the energies agree only to the accuracy that this allows.
+    @test results[1] ≤ results[2] + 2.0e-3
+    @test results[1] ≤ results[3] + 2.0e-3
+end
+
+@testset "SVD3SExpand keeps the storage of the environments: unit cell $L" for L in (1, 2)
+    H, ψ = svd3s_case("trivial", Float64, L)
+    envs = environments(ψ, H, ψ; storage = MPSKit.DiskStorage())
+    E = sum(expectation_value(ψ, H, envs))
+    ψ′, envs′ = changebonds(ψ, H, SVD3SExpand(; add_rank = 2), envs)
+    @test envs′.storage isa MPSKit.DiskStorage
+    @test envs′.storage !== envs.storage
+    @test sum(expectation_value(ψ, H, envs)) ≈ E
+    @test real(sum(expectation_value(ψ′, H, envs′))) ≈ real(sum(expectation_value(ψ′, H))) atol = 1.0e-8
+
+    # in place, with the environments of the output
+    ψ″, envs″ = changebonds!(copy(ψ), H, SVD3SExpand(; add_rank = 2), deepcopy(envs))
+    @test envs″.storage isa MPSKit.DiskStorage
 end

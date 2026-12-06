@@ -21,6 +21,11 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `SVD3SExpand`, a 3S-style bond expansion for `InfiniteMPS` with an `InfiniteMPOHamiltonian`:
+  the dominant directions of `H * AC` orthogonal to the state are found with a randomized SVD with
+  oversampling, with a sketch per symmetry sector and a global singular value selection. It does
+  not preserve the state (the neighbouring tensors are padded with noise of size `noisefactor`),
+  and shares its two-pass sweep with the infinite `SketchedExpand`.
 - `MPSKit.EnvironmentStorage`, with `MPSKit.MemoryStorage` and `MPSKit.DiskStorage`: a storage layer
   that can keep long-lived tensors in memory-mapped scratch files (Julia 1.11 or later on Unix), in
   a directory set by `MPSKit.Defaults.envdir`. Finite, infinite and quasiparticle environments

@@ -403,6 +403,15 @@ disadvantages:
   push the optimization further. The subspace used for expansion can be truncated through
   `trunc`, which dictates how many orthogonal vectors will be added.
 
+* [`SVD3SExpand`](@ref): This algorithm adds the dominant directions of the action of the
+  Hamiltonian on the center tensor, orthogonal to the current state, as in the strictly
+  single-site DMRG with subspace expansion (3S). The range of this action is found with a
+  randomized SVD with oversampling, which is cheap for Hamiltonians with a large MPO
+  virtual space (long-range terms, mixed real-momentum space, symmetric fermionic models).
+  Unlike the algorithms above it does *not* preserve the state: the neighbouring tensors
+  are padded with noise of size `noisefactor` rather than with zeros. The number of directions
+  added to each bond is controlled by `add_rank`.
+
 * [`VUMPSSvdCut`](@ref): This algorithm is based on the [`VUMPS`](@ref) algorithm, and
   consists of performing a two-site update, and then truncating the state back down. Because
   of the two-site update, this can again become expensive, but the algorithm has the option
