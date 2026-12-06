@@ -139,6 +139,31 @@ if MPSKit.REFCOUNTED_MMAP
         end
     end
 
+    @testset "in-place environment updates ignore stale data and follow bond growth: $T" for T in (ComplexF64, Float64)
+        L = 6
+        Random.seed!(1234)
+        Vs = [ℂ^1; fill(ℂ^3, L - 1); ℂ^1]
+        O = FiniteMPO([rand(T, Vs[i] ⊗ ℂ^2 ← ℂ^2 ⊗ Vs[i + 1]) for i in 1:L])
+        ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^3)
+        envs = environments(ψ, O, ψ; storage = DiskStorage())
+        for i in 1:L
+            MPSKit.leftenv(envs, i, ψ)
+        end
+        # recomputation must not depend on what the destinations contain, also when they are invalid
+        foreach(g -> fill!(g, NaN), envs.GLs[2:end])
+        foreach(g -> fill!(g, NaN), envs.GRs[1:(end - 1)])
+        for D in (6, 2)
+            ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^D)
+            envs_mem = environments(ψ, O, ψ)
+            for i in 1:L
+                @test MPSKit.leftenv(envs, i, ψ) ≈ MPSKit.leftenv(envs_mem, i, ψ)
+            end
+            for i in L:-1:1
+                @test MPSKit.rightenv(envs, i, ψ) ≈ MPSKit.rightenv(envs_mem, i, ψ)
+            end
+        end
+    end
+
     @testset "infinite environments: sequential = $sequential" for sequential in (false, true)
         H = repeat(transverse_field_ising(; g = 3.0), 3)
         ψ₀ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
@@ -181,6 +206,7 @@ if MPSKit.REFCOUNTED_MMAP
         for n in 0:2
             ψ_mem, envs_mem = timestep(ψ_mem, H, 0.05 * n, 0.05, alg, envs_mem)
             ψ_disk, envs_disk = timestep(ψ_disk, H, 0.05 * n, 0.05, alg, envs_disk)
+            @test mapped(envs_disk)
         end
         @test samestate(ψ_mem, ψ_disk)
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
