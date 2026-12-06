@@ -120,8 +120,9 @@ if MPSKit.REFCOUNTED_MMAP
             AC = ψ.AC[i]
             @test MPSKit.AC_hamiltonian(i, ψ, O, ψ, envs_disk) * AC ≈
                 MPSKit.AC_hamiltonian(i, ψ, O, ψ, envs_mem) * AC
+            # where `AL[i]` is unitary the error is pure round-off, so compare absolutely
             @test MPSKit.calc_galerkin(i, ψ, O, ψ, envs_disk; prepare = true) ≈
-                MPSKit.calc_galerkin(i, ψ, O, ψ, envs_mem; prepare = true)
+                MPSKit.calc_galerkin(i, ψ, O, ψ, envs_mem; prepare = true) atol = 1.0e-10
             compact_environments!(envs_disk)
         end
         for i in 1:(L - 1)
