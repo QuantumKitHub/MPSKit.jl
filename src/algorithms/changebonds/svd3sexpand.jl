@@ -43,8 +43,9 @@ a sketch of the complement. Prefer [`OptimalExpand`](@ref) for small physical an
 where the exact expansion is cheap, or when the state has to be strictly unchanged, and
 [`SketchedExpand`](@ref) if you need the expansion to be state preserving at single-site cost.
 
-`trunc`-like control is given by `add_rank`: this many directions are *added* to every bond, at
-most, and fewer if the projected action is smaller than the singular value tolerance or if the
+`trunc`-like control is given by `add_rank`: at most this many directions are added to every
+bond *in each of the two passes* (the left-to-right pass enlarges the `AL`, the right-to-left
+pass the `AR`), so a bond can grow by up to `2 * add_rank`; fewer are added if the projected action is smaller than the singular value tolerance or if the
 orthogonal complement is not large enough.
 
 Only defined for `InfiniteMPS` with an `InfiniteMPOHamiltonian`, through [`changebonds`](@ref)
@@ -65,7 +66,7 @@ $(TYPEDFIELDS)
 * [Halko et al. SIAM Rev. 53, 217 (2011)](@cite halko2011)
 """
 @kwdef struct SVD3SExpand{S, G, B} <: Algorithm
-    "maximal number of directions added to each bond, selected by singular value across all symmetry sectors"
+    "maximal number of directions added to each bond in each of the two passes (up to twice this in total), selected by singular value across all symmetry sectors"
     add_rank::Int = 32
 
     "number of extra sketch columns drawn beyond the target rank (randomized range finder oversampling)"
@@ -113,7 +114,14 @@ function range_sketch(::Type{T}, Vpert, Vavail, alg::SVD3SExpand) where {T}
     Vℓ = typeof(Vpert)(c => min(dim(Vavail, c), width) for c in sectors(Vavail))
     dim(Vℓ) == 0 && return nothing
     Vℓ == Vpert && return nothing
-    return randisometry(T, Vpert ← Vℓ)
+    Ω = randisometry(T, Vpert ← Vℓ)
+    # an isometry `Vpert_c ← Vℓ_c` shrinks the singular values in sector `c` by about
+    # `sqrt(dim(Vℓ, c) / dim(Vpert, c))`, which differs between sectors; undo this so that the
+    # global selection by singular value compares like with like
+    for (c, b) in blocks(Ω)
+        scale!(b, sqrt(dim(Vpert, c) / dim(Vℓ, c)))
+    end
+    return Ω
 end
 
 # keep the dominant singular directions of the projected action `B`, from which the singular
@@ -141,7 +149,9 @@ function _svd3s_left(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SV
     Y = mpo_ac * AC
     Ω = range_sketch(T, Vpert, Vavail, alg)
     isnothing(Ω) || (Y = Y * Ω)
-    return _select_directions(project_complement!(Y, AL), alg, :left)
+    # the neighbouring tensors are padded with noise, so `AL` is only approximately isometric
+    AL_iso, _, _ = left_gauge(AL)
+    return _select_directions(project_complement!(Y, AL_iso), alg, :left)
 end
 
 function _svd3s_right(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SVD3SExpand, envs, AC, allocator)
@@ -158,7 +168,8 @@ function _svd3s_right(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::S
     # the same sketch as on the left, applied from the other side
     Ω = range_sketch(T, Vpert, Vavail, alg)
     isnothing(Ω) || (Y = adjoint(Ω) * Y)
-    return _select_directions(project_complement_right!(Y, ARtt), alg, :right)
+    _, AR_iso = right_orth(ARtt)
+    return _select_directions(project_complement_right!(Y, AR_iso), alg, :right)
 end
 
 function changebonds(

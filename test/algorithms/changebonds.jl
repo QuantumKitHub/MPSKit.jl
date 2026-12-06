@@ -497,3 +497,13 @@ end
     ψ″, envs″ = changebonds!(copy(ψ), H, SVD3SExpand(; add_rank = 2), deepcopy(envs))
     @test envs″.storage isa MPSKit.DiskStorage
 end
+
+@testset "SVD3SExpand sketch is rescaled per sector" begin
+    Vpert = U1Space(0 => 40, 1 => 8)
+    Ω = MPSKit.range_sketch(Float64, Vpert, Vpert, SVD3SExpand(; sketch_per_sector = 4))
+    # columns have norm sqrt(dim(Vpert, c) / width) in every sector: singular values of Y * Ω
+    # are then comparable between sectors
+    for (c, b) in blocks(Ω)
+        @test b' * b ≈ (dim(Vpert, c) / 4) * one(b' * b)
+    end
+end
