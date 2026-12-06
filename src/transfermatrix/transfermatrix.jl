@@ -59,11 +59,12 @@ function (d::ProductTransferMatrix)(vec)
 end
 
 # Apply a product of single-site transfer matrices, holding the intermediate (per-site) results
-# in temporary scratch memory of `allocator` rather than leaving them to the garbage collector;
-# only the final result is a regular allocation. Falls back to the out-of-place application
-# whenever no in-place transfer is available.
-function _apply_buffered(tms::Vector, vec::TensorMap, allocator)
-    # check that every step has an in-place implementation, and gather the output scalartype
+# in temporary scratch memory of `allocator` rather than leaving them to the garbage collector.
+# The final result is a regular allocation, unless `outalloc` is given, in which case it is a
+# temporary of that allocator which the caller releases. Falls back to the out-of-place
+# application whenever no in-place transfer is available.
+function _apply_buffered(tms::AbstractVector, vec::TensorMap, allocator, outalloc = nothing)
+    # check that every step has an in-place implementation, and gather the output type
     T = scalartype(vec)
     V = space(vec)
     for k in reverse(eachindex(tms))
@@ -75,26 +76,40 @@ function _apply_buffered(tms::Vector, vec::TensorMap, allocator)
         )
     end
     M = TensorKit.similarstoragetype(storagetype(vec), T)
+    TT(W) = tensormaptype(spacetype(W), numout(W), numin(W), M)
+
+    # the output has to outlive the intermediates, so it is allocated before them
+    out = isnothing(outalloc) ? TT(V)(undef, V) :
+        TensorOperations.tensoralloc(TT(V), V, Val(true), outalloc)
 
     cp = allocator_checkpoint!(allocator)
     x = vec
-    temps = Any[]
     for k in reverse(eachindex(tms))
         tm = tms[k]
-        W = _transfer_space(tm, space(x))
-        istemp = k != firstindex(tms)
-        TT = tensormaptype(spacetype(W), numout(W), numin(W), M)
-        y = TensorOperations.tensoralloc(TT, W, Val(istemp), allocator)
+        if k == firstindex(tms)
+            y = out
+        else
+            W = _transfer_space(tm, space(x))
+            y = TensorOperations.tensoralloc(TT(W), W, Val(true), allocator)
+        end
         _apply_inplace!(y, tm, x)
-        istemp && push!(temps, y)
         x = y
     end
-    # release the scratch memory, in reverse order of allocation
-    for t in reverse(temps)
-        TensorOperations.tensorfree!(t, allocator)
-    end
     allocator_reset!(allocator, cp)
-    return x
+    return out
+end
+
+# outputs of transfer matrices in the scratch space of a Krylov solve, see `apply_into_scratch`
+function apply_into_scratch(tm::SingleTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    isnothing(_transfer_space(tm, space(x))) && return tm(x)
+    return _apply_buffered((tm,), x, scratch, scratch)
+end
+function apply_into_scratch(d::ProductTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    all(tm -> tm isa SingleTransferMatrix, d.tms) || return d(x)
+    return _apply_buffered(d.tms, x, scratch, scratch)
+end
+function apply_into_scratch(d::RegTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    return regularize!(apply_into_scratch(d.tm, x, scratch), d.lvec, d.rvec)
 end
 
 _scalartype(::Nothing) = Bool

@@ -8,9 +8,21 @@ T_RR[i] * GRs[i] = λ GRs[i - 1]
 ```
 where `T_LL` and `T_RR` are the (regularized) transfer matrix operators on a give site for `AL-O-AL` and `AR-O-AR` respectively.
 """
-struct InfiniteEnvironments{V <: GenericMPSTensor} <: AbstractMPSEnvironments
+struct InfiniteEnvironments{V <: GenericMPSTensor, S <: EnvironmentStorage} <: AbstractMPSEnvironments
     GLs::PeriodicVector{V}
     GRs::PeriodicVector{V}
+
+    storage::S # where `GLs` and `GRs` live
+    scratch::EnvironmentScratch # reused between recalculations
+end
+function InfiniteEnvironments(GLs, GRs, storage::EnvironmentStorage = MemoryStorage())
+    storage = owned_storage(storage)
+    stored(Gs) = PeriodicVector([instorage(storage, Gs[i]) for i in eachindex(Gs)])
+    return InfiniteEnvironments(stored(GLs), stored(GRs), storage, EnvironmentScratch())
+end
+
+function compact_environments!(envs::InfiniteEnvironments; kwargs...)
+    return compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
 end
 
 Base.length(envs::InfiniteEnvironments) = length(envs.GLs)
@@ -25,21 +37,22 @@ function environments(
         below::InfiniteMPS, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian}, above;
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        kwargs...
+        storage::EnvironmentStorage = MemoryStorage(), kwargs...
     )
-    # `backend` and `scheduler` are named explicitly so that they are not swept into
+    # `backend`, `scheduler` and `storage` are named explicitly so that they are not swept into
     # `environment_alg`'s keyword arguments, which describe the linear solver.
     alg = environment_alg(below, operator, above; kwargs...)
-    return environments(below, operator, above, alg; timeroutput, backend, scheduler)
+    return environments(below, operator, above, alg; timeroutput, backend, scheduler, storage)
 end
 function environments(
         below::InfiniteMPS, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian}, above,
         alg;
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
+        storage::EnvironmentStorage = MemoryStorage()
     )
     GLs, GRs = initialize_environments(below, operator, above)
-    envs = InfiniteEnvironments(GLs, GRs)
+    envs = InfiniteEnvironments(GLs, GRs, storage)
     return recalculate!(envs, below, operator, above, alg; timeroutput, backend, scheduler)
 end
 
@@ -102,14 +115,17 @@ function recalculate!(
     if !issamespace(envs, below, operator, above)
         # TODO: in-place initialization?
         GLs, GRs = initialize_environments(below, operator, above)
-        copy!(envs.GLs, GLs)
-        copy!(envs.GRs, GRs)
+        for i in eachindex(GLs)
+            envs.GLs[i] = instorage(envs.storage, GLs[i])
+            envs.GRs[i] = instorage(envs.storage, GRs[i])
+        end
     end
 
     tree_point = timer_treepoint(timeroutput)
     # concurrency depends on scheduler, but each half takes its own dedicated scratch allocator
+    allocators = half_allocators!(envs.scratch, below)
     tforeach(1:2; scheduler) do half
-        allocator = default_allocator(below, SerialScheduler())
+        allocator = allocators[half]
         sub_timeroutput = subtimer(timeroutput)
         if isone(half)
             @timeit sub_timeroutput "left_envs" compute_leftenvs!(
@@ -123,6 +139,7 @@ function recalculate!(
         merge_subtimer!(timeroutput, sub_timeroutput; tree_point)
     end
     normalize!(envs, below, operator, above)
+    compact_environments!(envs)
 
     return envs
 end
@@ -146,12 +163,12 @@ function compute_leftenvs!(
     )
     # compute eigenvector
     T = TransferMatrix(above.AL, operator, below.AL; backend, allocator)
-    λ, envs.GLs[1] = fixedpoint(flip(T), envs.GLs[1], :LM, alg)
+    λ, GL = fixedpoint(flip(T), envs.GLs[1], :LM, alg, allocator)
+    copy!(envs.GLs[1], GL)
     # push through unitcell
     for i in 2:length(operator)
-        envs.GLs[i] = envs.GLs[i - 1] * TransferMatrix(
-            above.AL[i - 1], operator[i - 1], below.AL[i - 1]; backend, allocator
-        )
+        Tᵢ = TransferMatrix(above.AL[i - 1], operator[i - 1], below.AL[i - 1]; backend, allocator)
+        transfer_into!(envs.GLs[i], flip(Tᵢ), envs.GLs[i - 1])
     end
     return λ, envs
 end
@@ -164,12 +181,12 @@ function compute_rightenvs!(
     )
     # compute eigenvector
     T = TransferMatrix(above.AR, operator, below.AR; backend, allocator)
-    λ, envs.GRs[end] = fixedpoint(T, envs.GRs[end], :LM, alg)
+    λ, GR = fixedpoint(T, envs.GRs[end], :LM, alg, allocator)
+    copy!(envs.GRs[end], GR)
     # push through unitcell
     for i in reverse(1:(length(operator) - 1))
-        envs.GRs[i] = TransferMatrix(
-            above.AR[i + 1], operator[i + 1], below.AR[i + 1]; backend, allocator
-        ) * envs.GRs[i + 1]
+        Tᵢ = TransferMatrix(above.AR[i + 1], operator[i + 1], below.AR[i + 1]; backend, allocator)
+        transfer_into!(envs.GRs[i], Tᵢ, envs.GRs[i + 1])
     end
     return λ, envs
 end
@@ -268,33 +285,36 @@ function compute_leftenvs!(
     (L > 1) && left_cyclethrough!(1, GLs, below, operator, above; backend, allocator)
 
     for i in 2:vsize
-        prev = copy(GLs[1][i])
-        zerovector!(GLs[1][i])
-        left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
+        with_scratch_copy(GLs[1][i], allocator) do prev
+            zerovector!(GLs[1][i])
+            left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
 
-        if isidentitylevel(operator, i) # identity matrices; do the hacky renormalization
-            T = regularize(TransferMatrix(above.AL, below.AL; backend, allocator), ρ_left, ρ_right)
-            GLs[1][i], convhist = linsolve(flip(T), GLs[1][i], prev, alg, 1, -1)
-            convhist.converged == 0 &&
-                @warn "GL$i failed to converge: normres = $(convhist.normres)"
-
-            (L > 1) && left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
-
-            # go through the unitcell, again subtracting fixpoints
-            for site in 1:L
-                @plansor backend = backend allocator = allocator GLs[site][i][-1 -2; -3] -= GLs[site][i][1 -2; 2] *
-                    r_LL(above, site - 1)[2; 1] * l_LL(above, site)[-1; -3]
-            end
-
-        else
-            if !isemptylevel(operator, i)
-                diag, λ = _diagonal_entries(operator, i)
-                T = TransferMatrix(above.AL, diag, below.AL; backend, allocator)
-                GLs[1][i], convhist = linsolve(flip(T), GLs[1][i], prev, alg, 1, -λ)
+            if isidentitylevel(operator, i) # identity matrices; do the hacky renormalization
+                T = regularize(TransferMatrix(above.AL, below.AL; backend, allocator), ρ_left, ρ_right)
+                x, convhist = linsolve_scratch(flip(T), GLs[1][i], prev, alg, 1, -1, allocator)
+                copy!(GLs[1][i], x)
                 convhist.converged == 0 &&
                     @warn "GL$i failed to converge: normres = $(convhist.normres)"
+
+                (L > 1) && left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
+
+                # go through the unitcell, again subtracting fixpoints
+                for site in 1:L
+                    @plansor backend = backend allocator = allocator GLs[site][i][-1 -2; -3] -= GLs[site][i][1 -2; 2] *
+                        r_LL(above, site - 1)[2; 1] * l_LL(above, site)[-1; -3]
+                end
+
+            else
+                if !isemptylevel(operator, i)
+                    diag, λ = _diagonal_entries(operator, i)
+                    T = TransferMatrix(above.AL, diag, below.AL; backend, allocator)
+                    x, convhist = linsolve_scratch(flip(T), GLs[1][i], prev, alg, 1, -λ, allocator)
+                    copy!(GLs[1][i], x)
+                    convhist.converged == 0 &&
+                        @warn "GL$i failed to converge: normres = $(convhist.normres)"
+                end
+                (L > 1) && left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
             end
-            (L > 1) && left_cyclethrough!(i, GLs, below, operator, above; backend, allocator)
         end
     end
 
@@ -323,7 +343,7 @@ function left_cyclethrough!(
                 dst, src[j], O, above.AL[site], below.AL[site], c, One(); backend, allocator
             )
         end
-        GL[site + 1][index] = dst
+        length(GL) == 1 && copy!(GL[site + 1][index], dst)
     end
     return GL
 end
@@ -352,34 +372,37 @@ function compute_rightenvs!(
     (L > 1) && right_cyclethrough!(vsize, GRs, below, operator, above; backend, allocator) # populate other sites
 
     for i in (vsize - 1):-1:1
-        prev = copy(GRs[end][i])
-        zerovector!(GRs[end][i])
-        right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
+        with_scratch_copy(GRs[end][i], allocator) do prev
+            zerovector!(GRs[end][i])
+            right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
 
-        if isidentitylevel(operator, i) # identity matrices; do the hacky renormalization
-            # subtract fixpoints
-            T = regularize(TransferMatrix(above.AR, below.AR; backend, allocator), ρ_left, ρ_right)
-            GRs[end][i], convhist = linsolve(T, GRs[end][i], prev, alg, 1, -1)
-            convhist.converged == 0 &&
-                @warn "GR$i failed to converge: normres = $(convhist.normres)"
-
-            L > 1 && right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
-
-            # go through the unitcell, again subtracting fixpoints
-            for site in 1:L
-                @plansor backend = backend allocator = allocator GRs[site][i][-1 -2; -3] -= GRs[site][i][1 -2; 2] *
-                    l_RR(above, site + 1)[2; 1] * r_RR(above, site)[-1; -3]
-            end
-        else
-            if !isemptylevel(operator, i)
-                diag, λ = _diagonal_entries(operator, i)
-                T = TransferMatrix(above.AR, diag, below.AR; backend, allocator)
-                GRs[end][i], convhist = linsolve(T, GRs[end][i], prev, alg, 1, -λ)
+            if isidentitylevel(operator, i) # identity matrices; do the hacky renormalization
+                # subtract fixpoints
+                T = regularize(TransferMatrix(above.AR, below.AR; backend, allocator), ρ_left, ρ_right)
+                x, convhist = linsolve_scratch(T, GRs[end][i], prev, alg, 1, -1, allocator)
+                copy!(GRs[end][i], x)
                 convhist.converged == 0 &&
                     @warn "GR$i failed to converge: normres = $(convhist.normres)"
-            end
 
-            (L > 1) && right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
+                L > 1 && right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
+
+                # go through the unitcell, again subtracting fixpoints
+                for site in 1:L
+                    @plansor backend = backend allocator = allocator GRs[site][i][-1 -2; -3] -= GRs[site][i][1 -2; 2] *
+                        l_RR(above, site + 1)[2; 1] * r_RR(above, site)[-1; -3]
+                end
+            else
+                if !isemptylevel(operator, i)
+                    diag, λ = _diagonal_entries(operator, i)
+                    T = TransferMatrix(above.AR, diag, below.AR; backend, allocator)
+                    x, convhist = linsolve_scratch(T, GRs[end][i], prev, alg, 1, -λ, allocator)
+                    copy!(GRs[end][i], x)
+                    convhist.converged == 0 &&
+                        @warn "GR$i failed to converge: normres = $(convhist.normres)"
+                end
+
+                (L > 1) && right_cyclethrough!(i, GRs, below, operator, above; backend, allocator)
+            end
         end
     end
 
@@ -406,7 +429,7 @@ function right_cyclethrough!(
                 dst, src[j], O, above.AR[site], below.AR[site], c, One(); backend, allocator
             )
         end
-        GR[site - 1][index] = dst
+        length(GR) == 1 && copy!(GR[site - 1][index], dst)
     end
     return GR
 end
@@ -429,7 +452,7 @@ function transfer_leftenv!(
     T = TransferMatrix(
         above.AL[site - 1], operator[site - 1], below.AL[site - 1]; backend, allocator
     )
-    envs.GLs[site] = envs.GLs[site - 1] * T
+    update_slot!(envs.storage, envs.GLs, site, flip(T), envs.GLs[site - 1])
     return envs
 end
 
@@ -440,6 +463,6 @@ function transfer_rightenv!(
     T = TransferMatrix(
         above.AR[site + 1], operator[site + 1], below.AR[site + 1]; backend, allocator
     )
-    envs.GRs[site] = T * envs.GRs[site + 1]
+    update_slot!(envs.storage, envs.GRs, site, T, envs.GRs[site + 1])
     return envs
 end

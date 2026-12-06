@@ -7,8 +7,9 @@ println("
 using .TestSetup
 using Test, TestExtras
 using MPSKit
-using MPSKit: DiskStorage, MemoryStorage, compact_environments!, inbuffer
+using MPSKit: DiskStorage, MemoryStorage, compact_environments!, inbuffer, recalculate!
 using TensorKit
+using TensorKit: ℙ
 using BlockTensorKit
 using BlockTensorKit: nonzero_values
 using Random
@@ -44,6 +45,36 @@ if MPSKit.REFCOUNTED_MMAP
         @test mapped(envs_disk, envs_disk.GLs)
         @test mapped(envs_disk, envs_disk.GRs)
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
+    end
+
+    @testset "infinite environments: sequential = $sequential" for sequential in (false, true)
+        H = repeat(transverse_field_ising(; g = 3.0), 3)
+        ψ₀ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
+        alg = VUMPS(; verbosity = 0, tol = 1.0e-9, sequential)
+        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg)
+        envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        ψ_disk, envs_disk, = find_groundstate(ψ₀, H, alg, envs₀)
+        @test envs_disk.storage isa DiskStorage
+        @test sum(expectation_value(ψ_disk, H, envs_disk)) ≈
+            sum(expectation_value(ψ_mem, H, envs_mem)) atol = 1.0e-8
+        compact_environments!(envs_disk; force = true)
+        @test mapped(envs_disk, envs_disk.GLs)
+        @test mapped(envs_disk, envs_disk.GRs)
+        # updates are written into the mapped tensors
+        recalculate!(envs_disk, ψ_disk, H, ψ_disk; tol = 1.0e-10)
+        @test mapped(envs_disk, envs_disk.GLs)
+        @test mapped(envs_disk, envs_disk.GRs)
+    end
+
+    @testset "infinite MPO environments" begin
+        O = force_planar(classical_ising())
+        ψ₀ = InfiniteMPS([ℙ^2], [ℙ^10])
+        alg = VUMPS(; verbosity = 0)
+        ψ_mem, envs_mem, = leading_boundary(ψ₀, O, alg)
+        ψ_disk, envs_disk, = leading_boundary(
+            ψ₀, O, alg, environments(ψ₀, O, ψ₀; storage = DiskStorage())
+        )
+        @test expectation_value(ψ_disk, O, envs_disk) ≈ expectation_value(ψ_mem, O, envs_mem) atol = 1.0e-8
     end
 
     @testset "time evolution" begin

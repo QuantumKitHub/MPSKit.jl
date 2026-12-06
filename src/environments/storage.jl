@@ -468,3 +468,41 @@ function setslot!(storage::DiskStorage, slots, i, x)
     end
     return slots[i]
 end
+
+# `y = T(x)`, writing into `y` without an intermediate result where `T` supports this
+function transfer_into!(y, T, x)
+    if T isa SingleTransferMatrix && y !== x && _transfer_space(T, space(x)) == space(y)
+        _apply_inplace!(y, T, x)
+    else
+        copy!(y, T(x))
+    end
+    return y
+end
+
+# `slots[i] = T(x)`. `MemoryStorage` rebinds the entry, such that anyone who holds on to the old
+# tensor keeps it unchanged, while `DiskStorage` writes into the existing tensor.
+update_slot!(storage::MemoryStorage, slots, i, T, x) = (slots[i] = T(x))
+function update_slot!(storage::DiskStorage, slots, i, T, x)
+    y = slots[i]
+    T isa SingleTransferMatrix && y !== x && _transfer_space(T, space(x)) == space(y) &&
+        return transfer_into!(y, T, x)
+    return setslot!(storage, slots, i, T(x))
+end
+
+# Scratch allocators that an environments object keeps between its recalculations, one for each
+# of the two halves. They are created on first use, from the state they will serve.
+mutable struct EnvironmentScratch
+    halves::Any
+end
+EnvironmentScratch() = EnvironmentScratch(nothing)
+Base.deepcopy_internal(s::EnvironmentScratch, dict::IdDict) =
+    get!(() -> EnvironmentScratch(), dict, s)::EnvironmentScratch
+
+function half_allocators!(s::EnvironmentScratch, state)
+    if isnothing(s.halves)
+        s.halves = (
+            default_allocator(state, SerialScheduler()), default_allocator(state, SerialScheduler()),
+        )
+    end
+    return s.halves
+end
