@@ -27,6 +27,12 @@ the operator is a `AbstractTensorMap` that acts on the physical space of a singl
 
 - `val::Number`: the (normalized) expectation value `⟨ψ|O|ψ⟩ / ⟨ψ|ψ⟩`.
 
+!!! note "Finite Hamiltonians without environments"
+    For a [`FiniteMPS`](@ref) and a `FiniteMPOHamiltonian`, or a `LinearCombination` or `LazySum`
+    thereof, leaving out `environments` is also lighter on memory: only the environment that is
+    currently needed is kept, instead of those at all sites. This case accepts the keywords
+    `backend` and `allocator` for the tensor contractions of a single `FiniteMPOHamiltonian`.
+
 !!! note "Infinite operators"
     For an infinite state and an infinite operator (e.g. an `InfiniteMPOHamiltonian`), the
     return value is the total over one unit cell; divide by `length(ψ)` to obtain a
@@ -154,10 +160,29 @@ function contract_mpo_expval2(
 end
 
 function expectation_value(
-        ψ::FiniteMPS, H::FiniteMPOHamiltonian,
-        envs::AbstractMPSEnvironments = environments(ψ, H, ψ)
+        ψ::FiniteMPS, H::FiniteMPOHamiltonian, envs::AbstractMPSEnvironments
     )
     return dot(ψ, H, ψ, envs) / norm(ψ)^2
+end
+function expectation_value(
+        ψ::FiniteMPS, H::FiniteMPOHamiltonian;
+        backend::AbstractBackend = Defaults.backend(),
+        allocator = default_allocator(ψ, SerialScheduler())
+    )
+    E = _streaming_expval(ψ, H; backend, allocator)
+    return E / norm(ψ)^2
+end
+
+# `⟨ψ|H|ψ⟩`, contracted at the first site, as `dot` does with freshly constructed environments.
+# The right environments are only needed one after the other, so none of them are stored.
+function _streaming_expval(ψ::FiniteMPS, H::FiniteMPOHamiltonian; backend, allocator)
+    AC = ψ.AC[1] # first, as this moves the gauge center all the way to the left
+    GR = finite_rightstart(ψ, H, ψ)
+    for site in length(ψ):-1:2
+        AR = ψ.AR[site]
+        GR = TransferMatrix(AR, H[site], AR; backend, allocator) * GR
+    end
+    return contract_mpo_expval(AC, finite_leftstart(ψ, H, ψ), H[1], GR, AC)
 end
 
 function expectation_value(
@@ -278,6 +303,10 @@ function expectation_value(ψ, ops::LazySum, envs::MultipleEnvironments)
 end
 
 # for now we also have LinearCombination
+# the summands of a finite state are evaluated one by one, without keeping their environments
+function expectation_value(ψ::FiniteMPS, H::LinearCombination)
+    return sum(((c, op),) -> c * expectation_value(ψ, op), zip(H.coeffs, H.opps))
+end
 function expectation_value(ψ, H::LinearCombination, envs::LazyLincoCache = environments(ψ, H))
     return sum(
         ((c, op, env),) -> c * expectation_value(ψ, op, env),

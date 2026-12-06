@@ -81,6 +81,10 @@ end
 
 environment_storage(envs::MultipleEnvironments) = environment_storage(envs.envs)
 
+function release_outdated_halves!(envs::MultipleEnvironments, state, direction, site)
+    return foreach(e -> release_outdated_halves!(e, state, direction, site), envs.envs)
+end
+
 function compact_environments!(envs::MultipleEnvironments; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)
 end

@@ -217,6 +217,7 @@ function sweep!(alg, state::TimeStepState, direction)
     ψ = state.mps
     @timeit state.timeroutput "half-sweep" for site in sites
         ψ, ϵ = local_update!(site, direction, ψ, alg, state)
+        release_outdated_halves!(state.envs, ψ, direction, site)
         bond = _swept_bond(alg, site, ψ, direction)
         isnothing(bond) || (state.truncation_errors[bond] = ϵ)
     end

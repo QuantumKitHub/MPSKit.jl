@@ -5,8 +5,9 @@ Environment manager for `FiniteMPS` and `WindowMPS`. This structure is responsib
 if the queried environment is still correctly cached and if not recalculates.
 
 In `MemoryStorage`, the prepared halves of the effective Hamiltonians are cached as well, see
-`lefthalf`. In `DiskStorage` they are not, as they would live on the heap and can be several times
-larger than the environments.
+`lefthalf`, and the finite sweeps release those that became outdated, see
+`release_outdated_halves!`. In `DiskStorage` they are not cached, as they would live on the heap
+and can be several times larger than the environments.
 """
 struct FiniteEnvironments{A, B, C, D, H, S <: EnvironmentStorage} <: AbstractMPSEnvironments
     above::A
@@ -28,7 +29,8 @@ end
     PreparedHalves{L, R, G}
 
 The prepared left and right halves of the effective Hamiltonian of one window size at every site, each
-stored with the environment it was prepared from. Entries are `nothing` until first queried.
+stored with the environment it was prepared from. Entries are `nothing` until first queried, and
+again once they are dropped because they can no longer be used.
 """
 struct PreparedHalves{L, R, G}
     left::Vector{Union{Nothing, L}}
@@ -78,23 +80,27 @@ function initialize_environments(
 end
 
 function environments(
-        below::FiniteMPS{S}, operator::Union{FiniteMPO, FiniteMPOHamiltonian}, above;
+        below::FiniteMPS, operator::Union{FiniteMPO, FiniteMPOHamiltonian}, above;
         leftstart = nothing, rightstart = nothing, storage::EnvironmentStorage = MemoryStorage()
-    ) where {S}
-    N = length(below)
-    if isnothing(leftstart)
-        Vl_bot = left_virtualspace(below, 1)
-        Vl_mid = left_virtualspace(operator, 1)
-        Vl_top = isnothing(above) ? left_virtualspace(below, 1) : left_virtualspace(above, 1)
-        leftstart = isomorphism(storagetype(S), Vl_bot ⊗ Vl_mid' ← Vl_top)
-    end
-    if isnothing(rightstart)
-        Vr_bot = right_virtualspace(below, N)
-        Vr_mid = right_virtualspace(operator, N)
-        Vr_top = isnothing(above) ? right_virtualspace(below, N) : right_virtualspace(above, N)
-        rightstart = isomorphism(storagetype(S), Vr_top ⊗ Vr_mid ← Vr_bot)
-    end
+    )
+    isnothing(leftstart) && (leftstart = finite_leftstart(below, operator, above))
+    isnothing(rightstart) && (rightstart = finite_rightstart(below, operator, above))
     return initialize_environments(below, operator, above, leftstart, rightstart; storage)
+end
+
+# the outermost environments of `operator` on a finite chain, between `below` and `above`
+function finite_leftstart(below::FiniteMPS{S}, operator, above) where {S}
+    Vl_bot = left_virtualspace(below, 1)
+    Vl_mid = left_virtualspace(operator, 1)
+    Vl_top = isnothing(above) ? left_virtualspace(below, 1) : left_virtualspace(above, 1)
+    return isomorphism(storagetype(S), Vl_bot ⊗ Vl_mid' ← Vl_top)
+end
+function finite_rightstart(below::FiniteMPS{S}, operator, above) where {S}
+    N = length(below)
+    Vr_bot = right_virtualspace(below, N)
+    Vr_mid = right_virtualspace(operator, N)
+    Vr_top = isnothing(above) ? right_virtualspace(below, N) : right_virtualspace(above, N)
+    return isomorphism(storagetype(S), Vr_top ⊗ Vr_mid ← Vr_bot)
 end
 function environments(
         below::WindowMPS, operator::Union{InfiniteMPOHamiltonian, InfiniteMPO}, above;
@@ -150,19 +156,73 @@ environment_storage(envs::FiniteEnvironments) = envs.storage
 compact_environments!(envs::FiniteEnvironments; kwargs...) =
     compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
 
+function drop_lefthalf!(halves::PreparedHalves, site)
+    halves.left[site] = nothing
+    halves.lsources[site] = nothing
+    return nothing
+end
+function drop_righthalf!(halves::PreparedHalves, site)
+    halves.right[site] = nothing
+    halves.rsources[site] = nothing
+    return nothing
+end
+
 # the environment at `site` was overwritten, so the halves that were prepared from it are stale
 invalidate_lefthalves!(::Nothing, site) = nothing
 invalidate_righthalves!(::Nothing, site) = nothing
 function invalidate_lefthalves!(halves, site)
     checkbounds(Bool, halves.AC.lsources, site) || return nothing
-    halves.AC.lsources[site] = nothing
-    halves.AC2.lsources[site] = nothing
+    drop_lefthalf!(halves.AC, site)
+    drop_lefthalf!(halves.AC2, site)
     return nothing
 end
 function invalidate_righthalves!(halves, site)
     checkbounds(Bool, halves.AC.rsources, site) || return nothing
-    halves.AC.rsources[site] = nothing
-    halves.AC2.rsources[site] = nothing
+    drop_righthalf!(halves.AC, site)
+    drop_righthalf!(halves.AC2, site)
+    return nothing
+end
+
+# Whether the canonical tensor of `state` at `site` is no longer `dependency`. This only inspects
+# what `state` has cached, and never gauges it. A tensor that is not cached counts as replaced, as
+# gauging creates a new one. `false` for states whose cache is unknown.
+isreplaced_AL(state::AbstractFiniteMPS, site, dependency) = false
+isreplaced_AL(state::FiniteMPS, site, dependency) = state.ALs[site] !== dependency
+isreplaced_AL(state::WindowMPS, site, dependency) = isreplaced_AL(state.window, site, dependency)
+isreplaced_AR(state::AbstractFiniteMPS, site, dependency) = false
+isreplaced_AR(state::FiniteMPS, site, dependency) = state.ARs[site] !== dependency
+isreplaced_AR(state::WindowMPS, site, dependency) = isreplaced_AR(state.window, site, dependency)
+
+"""
+    release_outdated_halves!(envs, state, direction, site)
+
+Drop the prepared halves that the local update at `site` of a sweep in `direction` left behind:
+those whose environment depends on tensors of `state` that have been replaced since, and which
+would otherwise be held on to until the sweep in the opposite direction prepares them anew.
+
+Only the halves next to `site` are inspected, as a sweep that calls this after every local update
+has dealt with the others before. A half is only dropped if its environment has to be recomputed
+before the next use anyway, so this never adds work.
+"""
+release_outdated_halves!(envs, state, direction, site) = nothing
+function release_outdated_halves!(envs::FiniteEnvironments, state, ::Val{:right}, site::Int)
+    has_halves(envs) || return nothing
+    # the right environment at `k` depends on `AR[k + 1]` onwards, that at the end on nothing
+    for k in max(site - 1, 1):min(site, length(state) - 1)
+        isreplaced_AR(state, k + 1, envs.rdependencies[k + 1]) || continue
+        drop_righthalf!(envs.halves.AC, k)
+        drop_righthalf!(envs.halves.AC2, k)
+    end
+    return nothing
+end
+function release_outdated_halves!(envs::FiniteEnvironments, state, ::Val{:left}, site::Int)
+    has_halves(envs) || return nothing
+    # the left environment at `k` depends on `AL[k - 1]` and before, that at the start on nothing
+    for k in max(site, 2):min(site + 1, length(state))
+        isreplaced_AL(state, k - 1, envs.ldependencies[k - 1]) || continue
+        drop_lefthalf!(envs.halves.AC, k)
+        drop_lefthalf!(envs.halves.AC2, k)
+    end
     return nothing
 end
 

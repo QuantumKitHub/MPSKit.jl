@@ -74,6 +74,13 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Performance
 
+- Finite `DMRG`, `DMRG2`, `TDVP`, `TDVP2` and `BUG` sweeps release the cached halves of the
+  effective Hamiltonians as soon as they are outdated, instead of holding on to them until the
+  sweep returns, which roughly halves the memory these caches take up.
+- `expectation_value` and `variance` of a `FiniteMPS` with a `FiniteMPOHamiltonian`, called without
+  environments, only keep the environment that is currently needed, rather than constructing and
+  retaining those at all sites. The same holds for `expectation_value` of a `LinearCombination` or
+  `LazySum` of such operators.
 - Constructing an `MPOHamiltonian` from local operators compiles about twice as fast on
   Julia 1.13 and 1.14. ([#554](https://github.com/QuantumKitHub/MPSKit.jl/pull/554))
 
