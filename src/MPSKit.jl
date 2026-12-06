@@ -63,6 +63,7 @@ using Compat: @compat
 @compat public IterLog, loginit!, logiter!, logfinish!, logcancel!
 @compat public @log_initialization, @log_iteration, @log_convergence, @log_nonconvergence
 @compat public default_allocator
+@compat public EnvironmentStorage, MemoryStorage, DiskStorage
 
 # Imports
 # -------
@@ -85,6 +86,7 @@ using VectorInterface
 using Accessors
 using HalfIntegers
 using DocStringExtensions
+using Mmap: Mmap
 
 using LinearAlgebra: diag, Diagonal
 using LinearAlgebra: LinearAlgebra
@@ -143,6 +145,7 @@ include("operators/lazysum.jl")
 include("transfermatrix/transfermatrix.jl")
 include("transfermatrix/transfer.jl")
 
+include("environments/storage.jl")
 include("environments/abstract_envs.jl")
 include("environments/finite_envs.jl")
 include("environments/infinite_envs.jl")
