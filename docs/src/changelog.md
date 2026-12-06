@@ -21,11 +21,16 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `MPSKit.EnvironmentStorage`, with `MPSKit.MemoryStorage` and `MPSKit.DiskStorage`: a storage layer
+  that can keep long-lived tensors in memory-mapped scratch files (Julia 1.11 or later on Unix), in
+  a directory set by `MPSKit.Defaults.envdir`. Environments do not use it yet.
 - `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, `VUMPS`, `VOMPS`, `DMRGSolve`, `DMRGSolve2` and
   `DynamicalDMRG` take a `miniter` keyword (default `1`): the minimal number of iterations before
   the algorithm may stop on convergence. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
 
 ### Changed
+
+- The compatibility bounds are raised to TensorOperations 5.8 and BlockTensorKit 0.3.21.
 
 ### Deprecated
 

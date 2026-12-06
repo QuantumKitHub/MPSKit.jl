@@ -161,4 +161,39 @@ function set_buffering!(b::Bool)
     return b
 end
 
+"""
+    envdir() -> String
+
+The directory in which [`MPSKit.DiskStorage`](@ref) creates its memory-mapped scratch files by
+default.
+
+This is taken from the environment variable `MPSKIT_ENV_DIR` if it is set, from the `"envdir"`
+preference otherwise - see [`set_envdir!`](@ref) - and falls back on `tempdir()`.
+
+!!! warning
+    Disk-backed environments only relieve memory if this directory is on an actual disk, preferably
+    a node-local one on clusters. In particular, `/tmp` is a memory-backed `tmpfs` on some systems,
+    in which case the scratch files take up just as much memory as regular environments would.
+"""
+function envdir()
+    dir = get(ENV, "MPSKIT_ENV_DIR", "")
+    isempty(dir) || return dir
+    dir = @load_preference("envdir", "")::String
+    return isempty(dir) ? tempdir() : dir
+end
+
+"""
+    set_envdir!(dir::AbstractString)
+
+Set the default directory for memory-mapped environment scratch files, see [`envdir`](@ref).
+An empty string restores the default, `tempdir()`.
+
+This setting is stored in a `LocalPreferences.toml` file next to the active `Project.toml`, and
+takes effect immediately. The environment variable `MPSKIT_ENV_DIR` takes precedence over it.
+"""
+function set_envdir!(dir::AbstractString)
+    @set_preferences!("envdir" => String(dir))
+    return dir
+end
+
 end
