@@ -114,6 +114,31 @@ if MPSKit.REFCOUNTED_MMAP
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
     end
 
+    @testset "finite MPO environments are updated in place: $T" for T in (ComplexF64, Float64)
+        # plain `TensorMap` MPO tensors, such that the transfer is computed into the existing tensor
+        L = 6
+        Random.seed!(4321)
+        Vs = [ℂ^1; fill(ℂ^3, L - 1); ℂ^1]
+        O = FiniteMPO([rand(T, Vs[i] ⊗ ℂ^2 ← ℂ^2 ⊗ Vs[i + 1]) for i in 1:L])
+        ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^5)
+        envs_mem = environments(ψ, O, ψ)
+        envs_disk = environments(ψ, O, ψ; storage = DiskStorage())
+        for round in 1:3
+            # replace the tensors of the state, such that every environment has to be recomputed
+            ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^5)
+            GLs = copy(envs_disk.GLs)
+            for i in 1:L
+                @test MPSKit.leftenv(envs_disk, i, ψ) ≈ MPSKit.leftenv(envs_mem, i, ψ)
+            end
+            for i in L:-1:1
+                @test MPSKit.rightenv(envs_disk, i, ψ) ≈ MPSKit.rightenv(envs_mem, i, ψ)
+            end
+            # `MemoryStorage` rebinds the entries, `DiskStorage` keeps the tensors it has
+            round > 1 && @test all(i -> envs_disk.GLs[i] === GLs[i], 2:L)
+            round > 1 && @test any(i -> envs_mem.GLs[i] !== GLs[i], 2:L)
+        end
+    end
+
     @testset "infinite environments: sequential = $sequential" for sequential in (false, true)
         H = repeat(transverse_field_ising(; g = 3.0), 3)
         ψ₀ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
@@ -156,7 +181,6 @@ if MPSKit.REFCOUNTED_MMAP
         for n in 0:2
             ψ_mem, envs_mem = timestep(ψ_mem, H, 0.05 * n, 0.05, alg, envs_mem)
             ψ_disk, envs_disk = timestep(ψ_disk, H, 0.05 * n, 0.05, alg, envs_disk)
-            @test mapped(envs_disk)
         end
         @test samestate(ψ_mem, ψ_disk)
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8

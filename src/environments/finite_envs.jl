@@ -254,10 +254,8 @@ function rightenv(
         #we need to recalculate
         for j in a:-1:(ind + 1)
             above = isnothing(ca.above) ? state.AR[j] : ca.above.AR[j]
-            GR = TransferMatrix(
-                above, ca.operator[j], state.AR[j]; backend, allocator
-            ) * ca.GRs[j + 1]
-            setslot!(ca.storage, ca.GRs, j, GR)
+            T = TransferMatrix(above, ca.operator[j], state.AR[j]; backend, allocator)
+            update_slot!(ca.storage, ca.GRs, j, T, ca.GRs[j + 1])
             invalidate_righthalves!(ca.halves, j - 1) # `GRs[j]` is `rightenv(ca, j - 1)`
             ca.rdependencies[j] = state.AR[j]
         end
@@ -286,10 +284,8 @@ function leftenv(
         #we need to recalculate
         for j in a:(ind - 1)
             above = isnothing(ca.above) ? state.AL[j] : ca.above.AL[j]
-            GL = ca.GLs[j] * TransferMatrix(
-                above, ca.operator[j], state.AL[j]; backend, allocator
-            )
-            setslot!(ca.storage, ca.GLs, j + 1, GL)
+            T = TransferMatrix(above, ca.operator[j], state.AL[j]; backend, allocator)
+            update_slot!(ca.storage, ca.GLs, j + 1, flip(T), ca.GLs[j])
             invalidate_lefthalves!(ca.halves, j + 1)
             ca.ldependencies[j] = state.AL[j]
         end

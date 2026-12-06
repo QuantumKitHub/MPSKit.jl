@@ -117,6 +117,12 @@ end
 _scalartype(::Nothing) = Bool
 _scalartype(x) = scalartype(x)
 
+# the scalar type of the transfer of `x`
+function _transfer_scalartype(x, O, A, Ab)
+    T = promote_type(scalartype(x), _scalartype(O), scalartype(A), scalartype(Ab))
+    return TensorKit.promote_permute(T, sectortype(x))
+end
+
 function _transfer_space(tm::SingleTransferMatrix, V)
     return tm.isflipped ? _transfer_left_space(V, tm.middle, tm.above, tm.below) :
         _transfer_right_space(V, tm.middle, tm.above, tm.below)

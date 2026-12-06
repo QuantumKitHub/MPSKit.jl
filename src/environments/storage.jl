@@ -498,13 +498,17 @@ function setslot!(storage::DiskStorage, slots, i, x)
     return slots[i]
 end
 
+# whether `T(x)` can be computed directly into `y`, which has to be a different tensor than `x`
+_isinplace_destination(y, T, x) = false
+function _isinplace_destination(y, T::SingleTransferMatrix, x)
+    y !== x && _transfer_space(T, space(x)) == space(y) || return false
+    Ty = _transfer_scalartype(x, T.middle, T.above, T.below)
+    return promote_type(scalartype(y), Ty) === scalartype(y)
+end
+
 # `y = T(x)`, writing into `y` without an intermediate result where `T` supports this
 function transfer_into!(y, T, x)
-    if T isa SingleTransferMatrix && y !== x && _transfer_space(T, space(x)) == space(y)
-        _apply_inplace!(y, T, x)
-    else
-        copy!(y, T(x))
-    end
+    _isinplace_destination(y, T, x) ? _apply_inplace!(y, T, x) : copy!(y, T(x))
     return y
 end
 
@@ -513,8 +517,7 @@ end
 update_slot!(storage::MemoryStorage, slots, i, T, x) = (slots[i] = T(x))
 function update_slot!(storage::DiskStorage, slots, i, T, x)
     y = slots[i]
-    T isa SingleTransferMatrix && y !== x && _transfer_space(T, space(x)) == space(y) &&
-        return transfer_into!(y, T, x)
+    _isinplace_destination(y, T, x) && return transfer_into!(y, T, x)
     return setslot!(storage, slots, i, T(x))
 end
 
