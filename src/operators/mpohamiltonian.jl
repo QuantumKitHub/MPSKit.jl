@@ -346,30 +346,45 @@ end
 Instantiate a local operator `O` for a `state` or `lattice` as a vector of MPO tensors, and
 a vector of linear site indices.
 
-The Hamiltonian constructors accept terms of any other type as well, as long as
-`instantiate_operator(lattice, term)` is defined for them and returns `sites => local_mpo`
-in the same form.
+The Hamiltonian constructors also accept custom term types for which
+`instantiate_operator(lattice, term)` is overloaded, returning `sites => local_mpo` in the
+same form.
 """
 function instantiate_operator(state::AbstractMPS, O::Pair)
     return instantiate_operator(physicalspace(state), O)
 end
-function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, O::Pair)
-    indices, operator = _local_term(lattice, O)
-    mpo = operator isa FiniteMPO ? operator : FiniteMPO(operator)
-    return _local_mpo(lattice, indices, mpo)
+function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds, O)::Pair)
+    mpo = O isa FiniteMPO ? O : FiniteMPO(O)
+    return _local_mpo(lattice, _linear_indices(lattice, inds), mpo)
 end
 
-# Turn a term into `indices => operator`, where `operator` is a tensor or a `FiniteMPO`.
-# Custom terms go through `instantiate_operator`, after which the identity padding is dropped.
-_local_term(lattice, (inds, O)::Pair) = _linear_indices(lattice, inds) => O
+# Turn a term into `(indices, operator, λ)`, where `operator` is a tensor or a `FiniteMPO`.
+# Pairs of site indices and a tensor are not decomposed yet, such that equal and proportional
+# operators are decomposed only once. For other terms, `λ` collects the padding scalars.
 function _local_term(lattice, term)
+    if term isa Pair && last(term) isa Union{AbstractTensorMap, FiniteMPO}
+        inds = first(term)
+        if _is_site_index(inds) ||
+                (inds isa Union{Tuple, AbstractVector} && all(_is_site_index, inds))
+            return _linear_indices(lattice, inds), last(term), true
+        end
+    end
     sites, local_mpo = instantiate_operator(lattice, term)
-    keep = findall(o -> !(o isa Number), local_mpo)
-    isempty(keep) && throw(ArgumentError("term should act on at least one site"))
-    all(o -> !(o isa Number) || isone(o), local_mpo) ||
-        throw(ArgumentError("sites in between should be padded with identities"))
-    return sites[keep] => FiniteMPO(map(identity, local_mpo[keep]))
+    indices = Int[]
+    tensors = Any[]
+    λ = true
+    for (site, o) in zip(sites, local_mpo)
+        if o isa Number
+            λ *= o
+        else
+            push!(indices, site)
+            push!(tensors, o)
+        end
+    end
+    isempty(tensors) && throw(ArgumentError("term should act on at least one site"))
+    return indices, FiniteMPO(map(identity, tensors)), λ
 end
+_is_site_index(i) = i isa Union{Int, CartesianIndex}
 
 # The local MPO on consecutive sites, with sorted and merged indices and identity padding.
 function _local_mpo(lattice, indices::Vector{Int}, mpo::FiniteMPO)
@@ -482,14 +497,21 @@ end
 # nor inferred.
 Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(local_operators))
     terms = Any[Base.inferencebarrier(_local_term)(lattice, term) for term in local_operators]
-    T = _mpo_tensortype(Any[typeof(O) for (_, O) in terms])
-    isnothing(T) && throw(ArgumentError("operators should be tensors of the same spacetype"))
+    isempty(terms) && throw(ArgumentError("no operators given"))
+    types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O, _) in terms]
+    all(O -> isconcretetype(O) && O <: AbstractTensorMap, types) ||
+        throw(ArgumentError("operators should be concretely typed tensors or MPOs thereof"))
+    T = _mpo_tensortype(types)
+    isnothing(T) && throw(ArgumentError("operators should have the same spacetype"))
+    E = mapreduce(term -> typeof(term[3]), promote_type, terms; init = scalartype(T))
+    E === scalartype(T) || (T = tensormaptype(spacetype(T), 2, 2, similarstoragetype(T, E)))
 
     # promote every operator only once, such that repeated operators stay identical
     promoted = IdDict{Any, Any}()
     categories = Any[]
-    for (inds, O) in terms
+    for (inds, O, λ) in terms
         O′ = get!(() -> Base.inferencebarrier(_promote_operator)(T, O), promoted, O)
+        isone(λ) || (O′ = _scale_last(O′, convert(scalartype(T), λ)))
         TP = Pair{Vector{Int}, typeof(O′)}
         i = findfirst(category -> eltype(category) === TP, categories)
         if isnothing(i)
@@ -645,8 +667,12 @@ end
 function _channel_graph(lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}) where {T}
     local_mpos = [_local_mpo(lattice, inds, mpo) for (inds, mpo) in terms]
     sort!(local_mpos; by = x -> length(x[1]))
-    nonzero_keys = map(_ -> NTuple{2, Int}[], lattice)
-    nonzero_opps = map(_ -> Union{T, scalartype(T)}[], lattice)
+    nonzero_keys = similar(lattice, Vector{NTuple{2, Int}})
+    nonzero_opps = similar(lattice, Vector{Union{T, scalartype(T)}})
+    for i in eachindex(nonzero_keys)
+        nonzero_keys[i] = NTuple{2, Int}[]
+        nonzero_opps[i] = Union{T, scalartype(T)}[]
+    end
     return _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
 end
 
@@ -660,12 +686,8 @@ function _unitspace(lattice)
 end
 
 function _find_first_mpotensor(Ws)
-    for W in Ws
-        for x in W
-            if x isa MPOTensor
-                return x
-            end
-        end
+    for W in Ws, x in W
+        x isa MPOTensor && return x
     end
     return nothing
 end
