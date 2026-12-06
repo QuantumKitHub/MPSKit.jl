@@ -371,6 +371,7 @@ function sweep!(it::IterativeSolver{<:Union{DMRG, DMRG2}}, state::DMRGState, dir
             ϵ, state.truncation_errors[pos], state.decay_rates[pos],
             iter, state.timeroutput, state.allocator,
         )
+        release_outdated_halves!(state.envs, ψ, direction, pos)
         # The next local solver uses the errors accumulated so far in this sweep.
         ϵ = maximum(state.local_errors)
     end

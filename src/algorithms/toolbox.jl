@@ -116,6 +116,10 @@ end
     variance(state, hamiltonian, [envs = environments(state, hamiltonian, state)])
 
 Compute the variance of the energy of the state with respect to the Hamiltonian.
+
+For a [`FiniteMPS`](@ref), leaving out `envs` is lighter on memory, as only the environment that is
+currently needed is kept. This accepts the keywords `backend` and `allocator` for the tensor
+contractions.
 """
 function variance end
 
@@ -130,10 +134,21 @@ function variance(
     return real(expectation_value(state, (H - e_local)^2))
 end
 
-function variance(state::FiniteMPS, H::FiniteMPOHamiltonian, envs = environments(state, H, state))
-    E = expectation_value(state, H, envs)
+function variance(state::FiniteMPS, H::FiniteMPOHamiltonian, envs)
+    return _variance(state, H, expectation_value(state, H, envs))
+end
+function variance(
+        state::FiniteMPS, H::FiniteMPOHamiltonian;
+        backend::AbstractBackend = Defaults.backend(),
+        allocator = default_allocator(state, SerialScheduler())
+    )
+    E = expectation_value(state, H; backend, allocator)
+    return _variance(state, H, E; backend, allocator)
+end
+# `⟨(H - E)²⟩`, for the energy `E` of `state`
+function _variance(state::FiniteMPS, H::FiniteMPOHamiltonian, E; kwargs...)
     λs = fill(E / length(H), length(H))
-    return real(expectation_value(state, (H - λs)^2))
+    return real(expectation_value(state, (H - λs)^2; kwargs...))
 end
 
 function variance(state::FiniteQP, H::FiniteMPOHamiltonian, args...)
@@ -178,6 +193,7 @@ function variance(ψ, H::LazySum, envs = environments(ψ, sum(H), ψ))
         throw(ArgumentError("The environment cannot be Lazy i.e. use environments of sum(H)"))
     return variance(ψ, sum(H), envs)
 end
+variance(ψ::FiniteMPS, H::LazySum; kwargs...) = variance(ψ, sum(H); kwargs...)
 
 """
     periodic_boundary_conditions(mpo::AbstractInfiniteMPO, L::Int)
