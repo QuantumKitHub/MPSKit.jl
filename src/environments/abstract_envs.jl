@@ -21,6 +21,15 @@ The two-argument form `environments(below, above)` (with two states) constructs 
     genuinely undecidable for density matrices, where states and operators share a representation.
 """ environments
 
+"""
+    compact_environments!(envs; kwargs...) -> Bool
+
+Compact the storage of the environment tensors of `envs`, see [`compact!`](@ref MPSKit.compact!).
+This is a no-op for environments that are kept in [`MemoryStorage`](@ref). Algorithms call this
+in between sweeps, when no effective Hamiltonian is in use.
+"""
+compact_environments!(envs; kwargs...) = false
+
 # Locking
 # -------
 Base.lock(f::Function, envs::AbstractMPSEnvironments) = lock(f, envs.lock)

@@ -95,8 +95,10 @@ function find_groundstate(
 end
 
 function _find_groundstate(ψ, H, alg::GradientGrassmann, envs, scheduler, timeroutput, method_verbosity)
+    # persistent scratch allocators, so that every call of `fg` reuses the same buffers
+    scratch = GrassmannMPS.fg_scratch(ψ)
     fg(x) = timeit(
-        () -> GrassmannMPS.fg(x, H, envs; timeroutput, alg.backend, scheduler),
+        () -> GrassmannMPS.fg(x, H, envs; timeroutput, alg.backend, scheduler, scratch),
         timeroutput, "fg",
     )
     retract(state, g, α) = timeit(

@@ -137,6 +137,15 @@ function transport!(h, state, g, α::Real, state′)
 end
 
 """
+    fg_scratch(state)
+
+Scratch allocators for [`fg`](@ref) that persist across its calls, one for every site that `fg`
+handles concurrently, such that each buffer is sized by the first call and reused afterwards.
+"""
+fg_scratch(state::FiniteMPS) = [default_allocator(state, SerialScheduler())]
+fg_scratch(state) = [default_allocator(state, SerialScheduler()) for _ in 1:length(state.AL)]
+
+"""
     fg(state, operator, envs = environments(state, operator, state); kwargs...)
 
 Compute the cost function and the tangent vector with respect to the `AL` parameters of the state.
@@ -152,11 +161,12 @@ function fg(
         backend::AbstractBackend = DefaultBackend(),
         # accepted for interface uniformity, but unused: this gradient is serial regardless
         scheduler::Scheduler = SerialScheduler(),
+        scratch = nothing,
     ) where {O <: FiniteMPOHamiltonian}
     f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
     # the sweep is serial, so a single allocator serves all sites
-    allocator = default_allocator(state, SerialScheduler())
+    allocator = isnothing(scratch) ? default_allocator(state, SerialScheduler()) : first(scratch)
     gs = @timeit timeroutput "gradient" map(1:length(state)) do i
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = Grassmann.project(AC′, state.AL[i])
@@ -170,15 +180,17 @@ function fg(
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     ) where {O <: InfiniteMPOHamiltonian}
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
     f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
     A = Core.Compiler.return_type(Grassmann.project, Tuple{eltype(state), eltype(state)})
     gs = Vector{A}(undef, length(state))
-    allocator = default_allocator(state, scheduler)
+    shared = default_allocator(state, scheduler)
     @timeit timeroutput "gradient" tforeach(1:length(state); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[i]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = Grassmann.project(AC′, state.AL[i])
         gs[i] = rmul(g, state.C[i]')
@@ -192,15 +204,17 @@ function fg(
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     ) where {O <: InfiniteMPO}
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
     f = @timeit timeroutput "expval" leading_eigenvalue(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
     A = Core.Compiler.return_type(Grassmann.project, Tuple{eltype(state), eltype(state)})
     gs = Vector{A}(undef, length(state))
-    allocator = default_allocator(state, scheduler)
+    shared = default_allocator(state, scheduler)
     @timeit timeroutput "gradient" tforeach(eachindex(state); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[i]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = rmul!(Grassmann.project(AC′, state.AL[i]), -inv(f))
         gs[i] = rmul(g, state.C[i]')
@@ -214,16 +228,18 @@ function fg(
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     )
     @assert size(state, 1) == 1 "not implemented"
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
     f = @timeit timeroutput "expval" leading_eigenvalue(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
     A = Core.Compiler.return_type(Grassmann.project, Tuple{site_type(state), site_type(state)})
     gs = Matrix{A}(undef, length(state), width(state))
-    allocator = default_allocator(state, scheduler)
+    shared = default_allocator(state, scheduler)
     @timeit timeroutput "gradient" tforeach(CartesianIndices(gs); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[LinearIndices(gs)[i]]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = rmul!(Grassmann.project(AC′, state.AL[i]), -inv(f))
         gs[i] = rmul(g, state.C[i]')

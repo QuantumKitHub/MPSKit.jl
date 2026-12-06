@@ -112,3 +112,7 @@ end
 # converters
 Base.convert(::Type{MultilineEnvironments}, envs::InfiniteEnvironments) = Multiline([envs])
 Base.convert(::Type{InfiniteEnvironments}, envs::MultilineEnvironments) = only(envs)
+
+function compact_environments!(envs::MultilineEnvironments; kwargs...)
+    return mapreduce(e -> compact_environments!(e; kwargs...), |, parent(envs); init = false)
+end

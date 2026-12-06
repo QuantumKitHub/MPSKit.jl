@@ -313,41 +313,59 @@ function prepare_operator!!(
     return prepared_operator_type(typeof(H))(L, R, backend, allocator)
 end
 
-function (H::PrecomputedCDerivative)(x::MPSBondTensor)
+# `out` is either `nothing`, to allocate the output on the heap, or the allocator to take the
+# output from as a temporary (see `apply_into_scratch`). The output is allocated before the
+# checkpoint of the scratch space, so that the reset below leaves it intact even when `out`
+# and `H.allocator` are the same buffer.
+(H::PrecomputedCDerivative)(x::MPSBondTensor) = _precomputed_apply(H, x, nothing)
+(H::PrecomputedACDerivative)(x::MPSTensor) = _precomputed_apply(H, x, nothing)
+(H::PrecomputedAC2Derivative)(x::MPOTensor) = _precomputed_apply(H, x, nothing)
+apply_into_scratch(H::PrecomputedCDerivative, x::MPSBondTensor, out) = _precomputed_apply(H, x, out)
+apply_into_scratch(H::PrecomputedACDerivative, x::MPSTensor, out) = _precomputed_apply(H, x, out)
+apply_into_scratch(H::PrecomputedAC2Derivative, x::MPOTensor, out) = _precomputed_apply(H, x, out)
+
+function _precomputed_apply(H::PrecomputedCDerivative, x::MPSBondTensor, out)
     backend, allocator = H.backend, H.allocator
     L, R = H.leftenv, H.rightenv
-    cp = allocator_checkpoint!(allocator)
-
     TC = TensorOperations.promote_contract(scalartype(x), scalartype(H))
+
+    LxR = if isnothing(out)
+        nothing
+    else
+        TT = tensormaptype(spacetype(L), numout(L), numin(R), TensorKit.similarstoragetype(L, TC))
+        TensorOperations.tensoralloc(TT, codomain(L) ← domain(R), Val(true), out)
+    end
+
+    cp = allocator_checkpoint!(allocator)
     xR = TensorOperations.tensoralloc_contract(
         TC, x, ((1,), (2,)), false, R, ((1,), (3, 2)), false, ((1, 3), (2,)), Val(true), allocator
     )
     mul_front!(xR, x, R, One(), Zero(), backend, allocator)
-    LxR = L * xR
+    LxR = isnothing(LxR) ? L * xR : mul!(LxR, L, xR)
 
     TensorOperations.tensorfree!(xR, allocator)
     allocator_reset!(allocator, cp)
 
     return LxR
 end
-function (H::PrecomputedACDerivative)(x::MPSTensor)
+function _precomputed_apply(H::PrecomputedACDerivative, x::MPSTensor, out)
     backend, allocator = H.backend, H.allocator
     L, R = H.leftenv, H.rightenv
 
     L_fused = fuse_legs(L, 2, 1)
     x_fused = fuse_legs(x, 2, 1)
-    LxR_fused = PrecomputedDerivative(L_fused, R, backend, allocator)(x_fused)
+    LxR_fused = _precomputed_apply(PrecomputedDerivative(L_fused, R, backend, allocator), x_fused, out)
 
     return TensorMap{scalartype(LxR_fused)}(LxR_fused.data, codomain(L) ← domain(R))
 end
-function (H::PrecomputedAC2Derivative)(x::MPOTensor)
+function _precomputed_apply(H::PrecomputedAC2Derivative, x::MPOTensor, out)
     backend, allocator = H.backend, H.allocator
     L, R = H.leftenv, H.rightenv
 
     L_fused = fuse_legs(L, 2, 1)
     x_fused = fuse_legs(x, 2, 2)
     R_fused = fuse_legs(R, 1, 2)
-    LxR_fused = PrecomputedDerivative(L_fused, R_fused, backend, allocator)(x_fused)
+    LxR_fused = _precomputed_apply(PrecomputedDerivative(L_fused, R_fused, backend, allocator), x_fused, out)
 
     return TensorMap{scalartype(LxR_fused)}(LxR_fused.data, codomain(L) ← domain(R))
 end

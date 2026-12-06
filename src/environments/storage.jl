@@ -1,0 +1,470 @@
+# Storage of environment tensors
+# ------------------------------
+# Environments hold on to large tensors for a long time, which puts a lot of pressure on the
+# garbage collector at large bond dimensions. As an alternative to the regular heap, the tensors
+# can be carved out of a single memory-mapped scratch file per environments object, which the
+# operating system pages in and out as needed, and which the garbage collector does not see.
+
+# Memory-mapped storage
+# ---------------------
+# Whether memory-mapped storage is available. Mappings are reference counted, which requires
+# wrapping foreign memory in a `Memory` that can carry a finalizer, and a direct interface to `mmap`.
+# There is deliberately no fallback without reference counting, as arrays carved out of a mapping
+# could then outlive it.
+const REFCOUNTED_MMAP = isdefined(Core, :Memory) && Sys.isunix()
+
+# Reference counted mapping, unmapped once the last `Memory` that wraps it is finalized. This
+# cannot be achieved by having the wrappers keep an `Mmap.mmap` array alive: an object that is
+# only reachable through finalizers is finalized in the same collection, which would unmap it.
+# The handle itself therefore has no finalizer, and only serves as a shared counter.
+mutable struct MmapHandle
+    const ptr::Ptr{Cvoid}
+    const len::Int
+    @atomic refs::Int
+end
+
+struct ReleaseMmap
+    handle::MmapHandle
+end
+function (r::ReleaseMmap)(_)
+    h = r.handle
+    if (@atomic h.refs -= 1) == 0
+        ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), h.ptr, h.len)
+    end
+    return nothing
+end
+
+"""
+    MmapStorage(undef, n::Integer; dir = Defaults.envdir())
+
+Byte vector of length `n` that is backed by a memory-mapped scratch file in `dir`, rather than by
+Julia's heap. This serves as the storage type of a `TensorOperations.BufferAllocator`, such that
+the arrays it hands out live in the scratch file. `similar` creates a new mapping in the same
+directory, which is how the buffer grows.
+
+The file is removed immediately after mapping it: the mapping remains valid, and the disk space is
+reclaimed once the mapping is released. Mappings are reference counted: a mapping is only released
+once neither the `MmapStorage` nor any of the arrays carved out of it are alive, such that these
+arrays can safely outlive the storage.
+
+!!! note
+    This requires Julia 1.11 or later on a Unix system, and throws an `ArgumentError` elsewhere.
+
+See also [`Defaults.envdir`](@ref MPSKit.Defaults.envdir).
+"""
+struct MmapStorage <: DenseVector{UInt8}
+    data::Vector{UInt8}
+    dir::String
+    handle::Union{Nothing, MmapHandle} # `nothing` for empty storage, which has no mapping
+end
+
+function MmapStorage(::UndefInitializer, n::Integer; dir::AbstractString = Defaults.envdir())
+    REFCOUNTED_MMAP || throw(
+        ArgumentError("memory-mapped storage requires Julia 1.11 or later on a Unix system")
+    )
+    n ≥ 0 || throw(ArgumentError("invalid length $n"))
+    iszero(n) && return MmapStorage(UInt8[], String(dir), nothing)
+    @static if REFCOUNTED_MMAP
+        isdir(dir) || mkpath(dir)
+        path, io = mktemp(dir; cleanup = false) # removed right below
+        ptr = try
+            truncate(io, n)
+            p = ccall(
+                :jl_mmap, Ptr{Cvoid}, (Ptr{Cvoid}, Csize_t, Cint, Cint, RawFD, Int64),
+                C_NULL, n, Mmap.PROT_READ | Mmap.PROT_WRITE, Mmap.MAP_SHARED, _rawfd(fd(io)), 0
+            )
+            systemerror("memory mapping failed", reinterpret(Int, p) == -1)
+            p
+        finally
+            close(io)
+            rm(path; force = true)
+        end
+        handle = MmapHandle(ptr, Int(n), 0)
+        data = Base.wrap(Array, wrap_mapping(handle, Ptr{UInt8}(ptr), n), (Int(n),))
+        return MmapStorage(data, String(dir), handle)
+    end
+end
+MmapStorage(::UndefInitializer, dims::Tuple{Integer}; kwargs...) =
+    MmapStorage(undef, only(dims); kwargs...)
+
+# `fd(::IOStream)` does not return a `RawFD` on all versions of Julia
+_rawfd(fd::RawFD) = fd
+_rawfd(fd::Integer) = RawFD(fd)
+
+Base.size(s::MmapStorage) = size(s.data)
+Base.length(s::MmapStorage) = length(s.data)
+Base.IndexStyle(::Type{MmapStorage}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(s::MmapStorage, i::Int) = s.data[i]
+Base.@propagate_inbounds Base.setindex!(s::MmapStorage, v, i::Int) = (s.data[i] = v; s)
+Base.pointer(s::MmapStorage) = pointer(s.data)
+Base.pointer(s::MmapStorage, i::Integer) = pointer(s.data, i)
+Base.unsafe_convert(::Type{Ptr{UInt8}}, s::MmapStorage) = pointer(s)
+Base.elsize(::Type{MmapStorage}) = 1
+Base.strides(::MmapStorage) = (1,)
+Base.similar(s::MmapStorage, ::Type{UInt8}, dims::Tuple{Int}) =
+    MmapStorage(undef, only(dims); dir = s.dir)
+
+# the default would copy the data to the heap, but share the handle of the original mapping
+function Base.deepcopy_internal(s::MmapStorage, dict::IdDict)
+    return get!(() -> copyto!(similar(s, length(s)), s), dict, s)::MmapStorage
+end
+
+# Arrays served from a memory-mapped buffer are regular `Array`s, each one backed by its own
+# `Memory{T}`, which holds a reference to the mapping. Note that arrays have to start at the
+# beginning of their `Memory`, rather than at an offset into a shared one, as code that works with
+# the parent memory of an array, such as TensorKit's index manipulations, does not always account
+# for such an offset.
+@static if REFCOUNTED_MMAP
+    # wrap `n` elements of the mapping starting at `ptr` in a `Memory` that keeps the mapping alive
+    function wrap_mapping(h::MmapHandle, ptr::Ptr{T}, n::Integer) where {T}
+        mem = unsafe_wrap(Memory{T}, ptr, n)
+        @atomic h.refs += 1
+        return finalizer(ReleaseMmap(h), mem)
+    end
+
+    function TensorOperations.unsafe_buffer_wrap(
+            ::Type{A}, buffer::BufferAllocator{MmapStorage}, start, structure
+        ) where {A <: Array}
+        T = eltype(A)
+        isbitstype(T) ||
+            throw(ArgumentError("memory-mapped storage requires a bits type, got $T"))
+        storage = buffer.buffer
+        # the storage has to stay alive until the new array holds its own reference
+        GC.@preserve storage begin
+            handle = storage.handle
+            # fails for instance after deserialization, which does not restore mappings
+            handle !== nothing && handle.ptr == Ptr{Cvoid}(pointer(storage)) ||
+                throw(ArgumentError("memory-mapped storage is not backed by a live mapping"))
+            ptr = Ptr{T}(pointer(storage) + start)
+            return Base.wrap(Array, wrap_mapping(handle, ptr, prod(structure)), structure)
+        end
+    end
+end
+
+# Environment storage
+# -------------------
+"""
+    abstract type EnvironmentStorage end
+
+Supertype of the strategies for storing the tensors of an environments object.
+
+See also [`MemoryStorage`](@ref) and [`DiskStorage`](@ref).
+"""
+abstract type EnvironmentStorage end
+
+"""
+    MemoryStorage()
+
+Store environment tensors on the regular, garbage-collected heap. This is the default.
+
+See also [`DiskStorage`](@ref).
+"""
+struct MemoryStorage <: EnvironmentStorage end
+
+"""
+    DiskStorage(; dir = Defaults.envdir(), sizehint = 0)
+
+Store environment tensors in a memory-mapped scratch file in `dir`, which keeps them out of the
+garbage-collected heap, and lets the operating system page them out under memory pressure. This is
+worthwhile when the environments dominate the memory footprint, and the time spent in garbage
+collection becomes significant, i.e. at large bond dimensions.
+
+All tensors are carved out of a single buffer of initially `sizehint` bytes, which never grows in
+place. Tensors that do not fit are allocated on the heap instead, until the next
+[`compact!`](@ref MPSKit.compact!) moves all live tensors to a new buffer that is large enough to hold
+them.
+
+!!! note
+    This requires Julia 1.11 or later on a Unix system, and throws an `ArgumentError` elsewhere.
+
+!!! warning
+    `dir` should be on an actual, preferably node-local, disk. A `tmpfs` file system, which is what
+    `/tmp` is on some systems, is backed by memory itself, and does therefore not relieve it.
+
+!!! warning
+    The scratch files are sparse, so disk space is only claimed when data is written. If the file
+    system runs full at that point, the process is killed by a `SIGBUS`.
+
+!!! warning
+    Allocations and compactions are serialized by a lock, but tensors must not be in use while
+    they are being compacted.
+"""
+mutable struct DiskStorage <: EnvironmentStorage
+    buffer::BufferAllocator{MmapStorage}
+    const dir::String
+    # previous-generation buffer, kept alive for one more compaction cycle
+    retired::Union{Nothing, BufferAllocator{MmapStorage}}
+    # estimate of the number of bytes in use: exact after a compaction, upper bound afterwards
+    live_bytes::Int
+    const lock::ReentrantLock
+end
+
+function DiskStorage(; dir::AbstractString = Defaults.envdir(), sizehint::Integer = 0)
+    return DiskStorage(
+        mmap_allocator(String(dir), sizehint), String(dir), nothing, 0, ReentrantLock()
+    )
+end
+
+function mmap_allocator(dir::String, sizehint::Integer)
+    buffer = BufferAllocator{MmapStorage}() # empty, does not create a mapping
+    # replace the storage even if empty, such that it grows within `dir`
+    buffer.buffer = MmapStorage(undef, TensorOperations._buffersz(sizehint); dir)
+    return buffer
+end
+
+Base.lock(f::Function, storage::DiskStorage) = lock(f, storage.lock)
+
+function Base.show(io::IO, storage::DiskStorage)
+    return print(
+        io, "DiskStorage(", repr(storage.dir), "; ", Base.format_bytes(storage.live_bytes),
+        " of ", Base.format_bytes(length(storage.buffer)), " in use)"
+    )
+end
+
+"""
+    isoverflowed(storage::EnvironmentStorage) -> Bool
+
+Whether `storage` had to allocate tensors outside of its buffer since its last compaction.
+"""
+isoverflowed(::EnvironmentStorage) = false
+isoverflowed(storage::DiskStorage) =
+    max(storage.buffer.offset, storage.buffer.max_offset) > length(storage.buffer)
+
+# a copy starts out empty: copies of tensors live on the heap until the next compaction of the copy
+function Base.deepcopy_internal(storage::DiskStorage, dict::IdDict)
+    return get!(() -> DiskStorage(; storage.dir), dict, storage)::DiskStorage
+end
+
+# Allocation
+# ----------
+# tensors that can be carved out of a memory-mapped buffer
+const HostTensorMap{T} = TensorMap{T, <:Any, <:Any, <:Any, Vector{T}}
+
+function check_diskstorage(::Type{TT}) where {TT}
+    A = TensorKit.storagetype(TT)
+    A <: Vector ||
+        throw(ArgumentError("DiskStorage only supports tensors with `Vector` storage, got storage type $A"))
+    isbitstype(scalartype(TT)) ||
+        throw(ArgumentError("DiskStorage only supports tensors with bits scalar types, got $(scalartype(TT))"))
+    return nothing
+end
+
+"""
+    allocate_tensor(storage::EnvironmentStorage, TT::Type, V) -> t
+
+Allocate an uninitialized tensor that is compatible with type `TT`, on the space `V`, in `storage`.
+
+For [`MemoryStorage`](@ref) this is just `TT(undef, V)`. For [`DiskStorage`](@ref), the data is
+carved out of the memory-mapped buffer, but the result is still a regular `TensorMap` with
+`Vector` storage, or a `BlockTensorMap` thereof, such that it can be used like any other tensor.
+When the buffer is full, the tensor is allocated on the heap instead, until the next
+[`compact!`](@ref MPSKit.compact!).
+"""
+allocate_tensor(::MemoryStorage, ::Type{TT}, V) where {TT} = TT(undef, V)
+
+function allocate_tensor(storage::DiskStorage, ::Type{TT}, V) where {TT}
+    check_diskstorage(TT)
+    return lock(storage) do
+        t = TensorOperations.tensoralloc(TT, V, Val(true), storage.buffer)
+        storage.live_bytes += data_bytes(t)
+        return t
+    end
+end
+# sparse block tensors start out without blocks, and therefore without data to carve out
+function allocate_tensor(
+        storage::DiskStorage, ::Type{TT}, V
+    ) where {TT <: SparseBlockTensorMap}
+    check_diskstorage(eltype(TT))
+    return TT(undef_blocks, V)
+end
+
+"""
+    materialize(storage::EnvironmentStorage, t::AbstractTensorMap) -> t′
+
+Copy `t` into `storage`, i.e. allocate a tensor of the same type and space with
+[`allocate_tensor`](@ref) and copy the data over.
+"""
+materialize(storage::EnvironmentStorage, t::AbstractTensorMap) =
+    copy!(allocate_tensor(storage, typeof(t), space(t)), t)
+function materialize(storage::DiskStorage, t::SparseBlockTensorMap)
+    t′ = allocate_tensor(storage, typeof(t), space(t))
+    for (I, b) in nonzero_pairs(t)
+        t′[I] = materialize(storage, b)
+    end
+    return t′
+end
+
+# Compaction
+# ----------
+# number of bytes taken up by the data of a tensor
+data_bytes(t::TensorMap) = sizeof(t.data)
+data_bytes(t::AbstractBlockTensorMap) = sum(data_bytes, nonzero_values(t); init = 0)
+data_bytes(t) = 0
+
+# whether the data of `t` lies entirely within the memory of `buffer`
+function inbuffer(t::TensorMap, buffer::BufferAllocator)
+    nbytes = sizeof(t.data)
+    iszero(nbytes) && return true # nothing to move
+    lo = UInt(pointer(buffer.buffer))
+    p = UInt(pointer(t.data))
+    return lo ≤ p && p + nbytes ≤ lo + length(buffer)
+end
+
+# The blocks that compaction is concerned with: dense data of bits type in a `Vector`.
+iscompactable(b) = false
+iscompactable(b::HostTensorMap) = isbitstype(scalartype(b))
+
+# Visit every block of the live tensors in `slots`, once per distinct data vector.
+function foreach_block(f, slots)
+    seen = IdDict{Any, Nothing}()
+    for (container, key) in slots
+        t = container[key]
+        t isa Union{TensorMap, AbstractBlockTensorMap} || continue
+        for b in (t isa TensorMap ? (t,) : nonzero_values(t))
+            iscompactable(b) || continue
+            haskey(seen, b.data) && continue
+            seen[b.data] = nothing
+            f(b)
+        end
+    end
+    return nothing
+end
+
+"""
+    tensor_slots(containers...)
+
+Collect the slots of all entries of the given containers, in the format that
+[`compact!`](@ref MPSKit.compact!) expects, i.e. as `(container, key)` pairs.
+"""
+tensor_slots(containers...) =
+    [(c, k) for c in containers for k in eachindex(c)]
+
+"""
+    compact!(storage::EnvironmentStorage, slots; force = false) -> Bool
+
+Compact the buffer of `storage`, given the live tensors in `slots`, an iterable of
+`(container, key)` pairs such that `container[key]` is a live tensor. Entries that are not tensors
+are ignored, and tensors that occur more than once, or that share their data, are only stored once.
+
+For [`DiskStorage`](@ref), only `TensorMap`s with `Vector` storage and a bits scalar type are
+moved, either on their own or as blocks of a block tensor. Other entries, such as adjoint tensors,
+are left where they are. A compaction is triggered when the buffer overflowed, i.e. tensors had
+to be allocated on the heap, when live tensors are found outside of the buffer, e.g. because they
+were not allocated from `storage`, or when more than half of the part of the buffer that has been
+handed out is no longer in use. In that case, a new buffer is created that is just large enough to
+hold all live tensors, which are then copied over and rebound: `TensorMap`s through
+`container[key] = t′`, the blocks of block tensors in place. The previous buffer is retired, i.e.
+kept alive until the next compaction, while the one retired before is released. Set `force = true`
+to compact unconditionally.
+
+Returns whether a compaction took place. For [`MemoryStorage`](@ref) this is a no-op.
+
+!!! note
+    Tensors that were obtained from `storage` but are not included in `slots` are not moved to
+    the new buffer. They remain valid, but keep their old buffer, and thus its disk space, alive
+    for as long as they are referenced.
+"""
+compact!(::MemoryStorage, slots; kwargs...) = false
+
+function compact!(storage::DiskStorage, slots; force::Bool = false)
+    return lock(storage) do
+        buffer = storage.buffer
+        slots = collect(slots) # traversed twice
+
+        # the live tensors, and how much of the buffer they take up
+        live = 0
+        inside = 0
+        occupied = 0
+        outside = 0
+        foreach_block(slots) do b
+            nbytes = data_bytes(b)
+            alignment = TensorOperations._buffer_alignment(scalartype(b), buffer)
+            live += nbytes + alignment - 1 # worst-case padding
+            if inbuffer(b, buffer)
+                inside += nbytes
+                # including padding, which does not count as dead space
+                occupied += TensorOperations._alignup(nbytes, alignment)
+            else
+                outside += 1
+            end
+        end
+
+        used = min(Int(buffer.offset), length(buffer))
+        needed = force || isoverflowed(storage) || outside > 0 ||
+            2 * (used - occupied) > used
+        if !needed
+            storage.live_bytes = inside
+            return false
+        end
+
+        # move all live tensors to a new buffer
+        newbuffer = mmap_allocator(storage.dir, live)
+        # data => relocated block, also for the new data, as block tensors may occur repeatedly
+        moved = IdDict{Any, Any}()
+        nbytes = 0
+        function relocate(b)
+            b′ = get!(moved, b.data) do
+                b′ = TensorOperations.tensoralloc(typeof(b), space(b), Val(true), newbuffer)
+                copy!(b′, b)
+                moved[b′.data] = b′
+                nbytes += data_bytes(b′)
+                return b′
+            end
+            space(b′) == space(b) && return b′
+            # tensors that share their data, but not their space
+            TT = tensormaptype(spacetype(b), numout(b), numin(b), typeof(b′.data))
+            return TT(b′.data, space(b))
+        end
+        for (container, key) in slots
+            t = container[key]
+            if t isa TensorMap
+                iscompactable(t) && (container[key] = relocate(t))
+            elseif t isa AbstractBlockTensorMap
+                for (I, b) in nonzero_pairs(t)
+                    iscompactable(b) && (t[I] = relocate(b))
+                end
+            end
+        end
+        newbuffer.offset ≤ length(newbuffer) ||
+            error("compaction did not fit the live tensors into the new buffer")
+
+        storage.retired = buffer
+        storage.buffer = newbuffer
+        storage.live_bytes = nbytes
+        return true
+    end
+end
+
+# Use in environments
+# -------------------
+# `MemoryStorage` keeps the plain behaviour of rebinding the entries of the environments, while
+# `DiskStorage` has to write into existing tensors, such that they stay within its buffer.
+
+# The storage of a new environments object, given the `storage` that was requested. A buffer is
+# compacted based on the tensors of a single owner, so each environments object gets its own.
+owned_storage(storage::MemoryStorage) = storage
+owned_storage(storage::DiskStorage) =
+    DiskStorage(; storage.dir, sizehint = length(storage.buffer))
+
+# `t`, moved into `storage`
+instorage(::MemoryStorage, t) = t
+instorage(storage::DiskStorage, t) = materialize(storage, t)
+
+# an uninitialized tensor like `t`, in `storage`
+similar_instorage(::MemoryStorage, t) = similar(t)
+similar_instorage(storage::DiskStorage, t) = allocate_tensor(storage, typeof(t), space(t))
+
+# Set `slots[i]` to `x`. For `DiskStorage` the data is copied into the tensor that is already
+# there, such that anyone who holds on to that tensor sees it change.
+setslot!(::MemoryStorage, slots, i, x) = (slots[i] = x)
+function setslot!(storage::DiskStorage, slots, i, x)
+    x′ = convert(eltype(slots), x)
+    y = slots[i]
+    y === x′ && return y
+    if space(y) == space(x′)
+        copy!(y, x′)
+    else
+        slots[i] = materialize(storage, x′)
+    end
+    return slots[i]
+end

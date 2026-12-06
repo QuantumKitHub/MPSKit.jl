@@ -23,19 +23,24 @@ rightenv(envs::InfiniteEnvironments, site::Int, state; kwargs...) = envs.GRs[sit
 
 function environments(
         below::InfiniteMPS, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian}, above;
-        timeroutput = NoTimerOutput(), kwargs...
+        timeroutput = NoTimerOutput(),
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
+        kwargs...
     )
+    # `backend` and `scheduler` are named explicitly so that they are not swept into
+    # `environment_alg`'s keyword arguments, which describe the linear solver.
     alg = environment_alg(below, operator, above; kwargs...)
-    return environments(below, operator, above, alg; timeroutput)
+    return environments(below, operator, above, alg; timeroutput, backend, scheduler)
 end
 function environments(
         below::InfiniteMPS, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian}, above,
         alg;
-        timeroutput = NoTimerOutput()
+        timeroutput = NoTimerOutput(),
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
     )
     GLs, GRs = initialize_environments(below, operator, above)
     envs = InfiniteEnvironments(GLs, GRs)
-    return recalculate!(envs, below, operator, above, alg; timeroutput)
+    return recalculate!(envs, below, operator, above, alg; timeroutput, backend, scheduler)
 end
 
 function issamespace(

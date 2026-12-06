@@ -47,7 +47,7 @@ end
 
 # Simple wrapper to convert between diffrent type of InifniteMPS.
 function changebonds(
-        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ)
+        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ; alg.backend)
     )
     ψ′, envs′ = changebonds(
         convert(MultilineMPS, ψ), convert(MultilineMPO, operator), alg, Multiline([envs])
@@ -57,7 +57,7 @@ end
 
 function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::OptimalExpand,
-        envs = environments(ψ, H, ψ)
+        envs = environments(ψ, H, ψ; alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     T = eltype(ψ.AL)
@@ -81,12 +81,12 @@ function changebonds(
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ)
+    envs = environments(newψ, H, newψ; alg.backend)
     return newψ, envs
 end
 
 function changebonds(
-        ψ::InfiniteMultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ)
+        ψ::InfiniteMultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     TL = eltype(ψ.AL)
@@ -114,7 +114,7 @@ function changebonds(
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ) #  recalculate!(envs, newψ, H)
+    envs = environments(newψ, H, newψ; alg.backend)
     return newψ, envs
 end
 
