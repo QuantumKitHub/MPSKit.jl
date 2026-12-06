@@ -93,6 +93,8 @@ function _apply_buffered(tms::AbstractVector, vec::TensorMap, allocator, outallo
             y = TensorOperations.tensoralloc(TT(W), W, Val(true), allocator)
         end
         _apply_inplace!(y, tm, x)
+        # the reset below does not release anything for allocators that do not use a stack
+        x === vec || TensorOperations.tensorfree!(x, allocator)
         x = y
     end
     allocator_reset!(allocator, cp)

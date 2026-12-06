@@ -76,14 +76,19 @@ struct VUMPSState{S, O, E, T, A}
 end
 
 # Scratch allocators that persist across iterations, such that their buffers are sized by the
-# first solves and then reused. One slot is needed per concurrent task: two (the `AC` and `C`
-# solves) for each site that is updated at the same time, and a last one for the serial work
-# (gauging and the error estimate). With a multithreaded scheduler `default_allocator` hands out
-# a stateless allocator, so sharing is not an issue there.
+# first solves and then reused. A local update takes a pair, for its `AC` and `C` solves, out of
+# the pool, and there are only as many pairs as there can be sites that are updated at the same
+# time, which bounds the memory that is held on to. One more allocator serves the serial work
+# (gauging and the error estimate).
 function vumps_scratch(alg::VUMPS, mps, scheduler = Defaults.scheduler[])
-    nsites = alg.sequential ? 1 : length(eachsite(mps))
-    local_slots = [default_allocator(mps, SerialScheduler()) for _ in 1:(2 * nsites)]
-    return (; local_slots, serial = default_allocator(mps, SerialScheduler()))
+    nsites = alg.sequential || scheduler isa SerialScheduler ? 1 :
+        min(length(eachsite(mps)), Threads.nthreads())
+    new_pair() = (
+        default_allocator(mps, SerialScheduler()), default_allocator(mps, SerialScheduler()),
+    )
+    pairs = Channel{typeof(new_pair())}(nsites)
+    foreach(_ -> put!(pairs, new_pair()), 1:nsites)
+    return (; pairs, serial = default_allocator(mps, SerialScheduler()))
 end
 
 function find_groundstate(
@@ -202,21 +207,23 @@ function localupdate_step!(
     dst_ACs = mps isa Multiline ? eachcol(ACs) : ACs
 
     tree_point = timer_treepoint(state.timeroutput)
-    # every concurrently updated site owns two slots of the scratch pool (see `vumps_scratch`)
+    pairs = state.scratch.pairs
     sites = collect(sites)
-    slots = state.scratch.local_slots
-    length(slots) ≥ 2 * length(sites) ||
-        throw(ArgumentError("scratch pool too small for $(length(sites)) concurrent sites"))
     tforeach(eachindex(sites); scheduler) do k
         site = sites[k]
         sub_timeroutput = subtimer(state.timeroutput)
-        dst_ACs[site] = _localupdate_vumps_step!(
-            site, mps, state.operator, state.envs, src_ACs[site], src_Cs[site];
-            alg_orth, state.which, alg_eigsolve,
-            timeroutput = sub_timeroutput, it.backend,
-            allocator = slots[2k - 1], c_allocator = slots[2k],
-            it.parallel, scheduler,
-        )
+        pair = take!(pairs) # waits if all pairs are in use, see `vumps_scratch`
+        try
+            dst_ACs[site] = _localupdate_vumps_step!(
+                site, mps, state.operator, state.envs, src_ACs[site], src_Cs[site];
+                alg_orth, state.which, alg_eigsolve,
+                timeroutput = sub_timeroutput, it.backend,
+                allocator = pair[1], c_allocator = pair[2],
+                it.parallel, scheduler,
+            )
+        finally
+            put!(pairs, pair)
+        end
         merge_subtimer!(state.timeroutput, sub_timeroutput; tree_point)
     end
 

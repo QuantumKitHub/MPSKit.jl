@@ -135,3 +135,22 @@ if MPSKit.REFCOUNTED_MMAP
         @test mapped(qpf_disk, qpf_disk.leftBenvs)
     end
 end
+
+@testset "buffered products with a ManualAllocator" begin
+    ψ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
+    x = rand(ComplexF64, ℂ^12 ← ℂ^12)
+    T = MPSKit.TransferMatrix(ψ.AL, ψ.AL)
+    Tm = MPSKit.TransferMatrix(ψ.AL, ψ.AL; allocator = MPSKit.ManualAllocator())
+    @test Tm(x) ≈ T(x)
+end
+
+@testset "SketchedExpand on InfiniteMPS: unit cell $L, style $style" for L in (1, 2), style in (:two_site, :three_s)
+    H = repeat(transverse_field_ising(; g = 1.5), L)
+    ψ = InfiniteMPS(fill(ℂ^2, L), fill(ℂ^4, L))
+    envs = environments(ψ, H, ψ)
+    E = sum(expectation_value(ψ, H, envs))
+    ψ′, envs′ = changebonds(ψ, H, SketchedExpand(; trunc = truncrank(2)), envs; style)
+    @test dim(left_virtualspace(ψ′, 1)) > 4
+    # the environments of the caller are left alone
+    @test sum(expectation_value(ψ, H, envs)) ≈ E
+end

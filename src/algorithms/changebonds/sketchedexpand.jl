@@ -303,7 +303,8 @@ function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand,
         envs = environments(ψ, H, ψ; alg.backend); kwargs...
     )
-    return changebonds!(copy(ψ), H, alg, envs; kwargs...)
+    # the sweeps update the environments, so they work on a copy of those of the caller
+    return changebonds!(copy(ψ), H, alg, deepcopy(envs); kwargs...)
 end
 
 function changebonds!(
@@ -327,7 +328,9 @@ function changebonds!(
             scale!(randn!(AL_next′), noisefactor)
             ψ.AL[i + 1] = TensorKit.absorb!(AL_next′, AL_next)
         end
-        if wrap || i < L
+        # for a single-site unit cell the wrap-around environment is the one that was just
+        # expanded from, which is rebuilt below instead
+        if i < L || (wrap && L > 1)
             transfer_leftenv!(envs, ψ, H, ψ, i + 1; alg.backend, allocator)
         end
     end
@@ -357,7 +360,7 @@ function changebonds!(
             scale!(randn!(AR_prev′), noisefactor)
             ψ.AR[i - 1] = TensorKit.absorb!(AR_prev′, AR_prev)
         end
-        if wrap || i > 1
+        if i > 1 || (wrap && L > 1)
             transfer_rightenv!(envs, ψ, H, ψ, i - 1; alg.backend, allocator)
         end
     end

@@ -403,12 +403,20 @@ function _excitation_sweep(
             site, ϕ, H, E[site], GBL, envs; backend, allocator = allocators[site]
         )
     )
+    # no more sites than there are threads are in flight, which also bounds how many
+    # environments are held on to
+    inflight = Base.Semaphore(Threads.nthreads())
     @sync for site in 1:length(ϕ)
         if scheduler isa SerialScheduler
             apply(site, GBL)
         else
+            Base.acquire(inflight)
             let GBL = GBL
-                Threads.@spawn apply(site, GBL)
+                Threads.@spawn try
+                    apply(site, GBL)
+                finally
+                    Base.release(inflight)
+                end
             end
         end
         site < length(ϕ) && (GBL = step(GBL, site))
