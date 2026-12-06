@@ -347,5 +347,5 @@ end
     ψ′, envs′ = changebonds!(ψ, O, RandExpand(; trunc = truncrank(2)), envs)
     @test envs′ === envs
     @test dim(left_virtualspace(ψ′[1], 1)) > 4
-    @test expectation_value(ψ′, O, envs′) ≈ expectation_value(ψ′, O)
+    @test leading_eigenvalue(ψ′, O, envs′) ≈ leading_eigenvalue(ψ′, O)
 end
