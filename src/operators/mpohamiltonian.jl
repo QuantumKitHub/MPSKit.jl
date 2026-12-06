@@ -345,17 +345,37 @@ end
 
 Instantiate a local operator `O` for a `state` or `lattice` as a vector of MPO tensors, and
 a vector of linear site indices.
+
+The Hamiltonian constructors accept terms of any other type as well, as long as
+`instantiate_operator(lattice, term)` is defined for them and returns `sites => local_mpo`
+in the same form.
 """
 function instantiate_operator(state::AbstractMPS, O::Pair)
     return instantiate_operator(physicalspace(state), O)
 end
-function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds, O)::Pair)
-    mpo = O isa FiniteMPO ? O : FiniteMPO(O)
-    return instantiate_operator(lattice, _linear_indices(lattice, inds), mpo)
+function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, O::Pair)
+    indices, operator = _local_term(lattice, O)
+    mpo = operator isa FiniteMPO ? operator : FiniteMPO(operator)
+    return _local_mpo(lattice, indices, mpo)
 end
-function instantiate_operator(
-        lattice::AbstractArray{<:VectorSpace}, indices::Vector{Int}, mpo::FiniteMPO
-    )
+
+# Turn a term into `indices => operator`, with linear site indices and the operator either a
+# tensor or a `FiniteMPO`. Other terms go through `instantiate_operator`, the extension point
+# for custom term types, after which the identities on the sites in between are dropped again:
+# the constructors add them back in later.
+_local_term(lattice, (inds, O)::Pair) = _linear_indices(lattice, inds) => O
+function _local_term(lattice, term)
+    sites, local_mpo = instantiate_operator(lattice, term)
+    keep = findall(o -> !(o isa Number), local_mpo)
+    isempty(keep) && throw(ArgumentError("term should act on at least one site"))
+    all(o -> !(o isa Number) || isone(o), local_mpo) ||
+        throw(ArgumentError("sites in between should be padded with identities"))
+    return sites[keep] => FiniteMPO(map(identity, local_mpo[keep]))
+end
+
+# The local MPO of a term on consecutive sites, with sorted and merged indices, and identities
+# on the sites in between.
+function _local_mpo(lattice, indices::Vector{Int}, mpo::FiniteMPO)
     # canonicalize_indices! works in-place, but the `===` fast path of `_proportionality`
     # wants the operators untouched, so only copy if canonicalizing actually does something
     issorted(indices) && allunique(indices) || (mpo = copy(mpo))
@@ -491,12 +511,12 @@ function _proportionality(
     return λ
 end
 
-# Turn every term `inds => O` into `indices => mpo`, with all MPOs of one concrete type: the
-# operators are promoted to a common scalar and storage type, and then bucketed by type (i.e. by
-# number of sites), such that the decomposition is compiled only once per bucket. This part
-# handles arbitrary collections of terms, and is therefore neither specialized nor inferred.
+# Turn every term into `indices => mpo`, with all MPOs of one concrete type: the operators are
+# promoted to a common scalar and storage type, and then bucketed by type (i.e. by number of
+# sites), such that the decomposition is compiled only once per bucket. This part handles
+# arbitrary collections of terms, and is therefore neither specialized nor inferred.
 Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(local_operators))
-    terms = collect(Any, local_operators)
+    terms = Any[Base.inferencebarrier(_local_term)(lattice, term) for term in local_operators]
     types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O) in terms]
     S = spacetype(first(types))
     all(O -> spacetype(O) === S, types) ||
@@ -516,7 +536,7 @@ Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(loc
             push!(categories, Pair{Vector{Int}, typeof(O′)}[])
             i = lastindex(categories)
         end
-        push!(categories[i], _linear_indices(lattice, inds) => O′)
+        push!(categories[i], inds => O′)
     end
 
     decomposed = Pair{Vector{Int}, FiniteMPO{T}}[]
@@ -700,7 +720,7 @@ function _finite_mpohamiltonian(
         lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
     ) where {T}
     # partial sort by interaction range
-    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
+    local_mpos = [_local_mpo(lattice, inds, mpo) for (inds, mpo) in terms]
     sort!(local_mpos; by = x -> length(x[1]))
 
     # initialize vectors for storing the data
@@ -764,7 +784,7 @@ function _infinite_mpohamiltonian(
         lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
     ) where {T}
     # partial sort by interaction range
-    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
+    local_mpos = [_local_mpo(lattice, inds, mpo) for (inds, mpo) in terms]
     sort!(local_mpos; by = x -> length(x[1]))
 
     # initialize vectors for storing the data
