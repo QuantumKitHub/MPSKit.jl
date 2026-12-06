@@ -23,11 +23,12 @@ end
 function _approximate_vomps(mps, toapprox, alg::VOMPS, envs)
     log = IterLog(alg)
     iter = 0
-    ϵ = calc_galerkin(mps, toapprox..., envs; alg.backend)
+    scratch = default_allocator(mps, SerialScheduler())
+    ϵ = calc_galerkin(mps, toapprox..., envs; alg.backend, allocator = scratch)
     alg_environments = adapt_solver(alg.alg_environments; iter, g_global = ϵ)
     recalculate!(envs, mps, toapprox..., alg_environments)
 
-    state = VOMPSState(mps, toapprox, envs, iter, ϵ)
+    state = VOMPSState(mps, toapprox, envs, iter, ϵ, scratch)
     it = IterativeSolver(alg, state)
 
     return with_verbosity(; alg.verbosity) do
@@ -61,10 +62,10 @@ function Base.iterate(it::IterativeSolver{<:VOMPS}, state::VOMPSState{<:Any, <:T
     mps, envs = it.finalize(state.iter, mps, state.operator, envs)::typeof((mps, envs))
 
     # error criterion
-    ϵ = calc_galerkin(mps, state.operator..., envs; it.backend)
+    ϵ = calc_galerkin(mps, state.operator..., envs; it.backend, allocator = state.scratch)
 
     # update state
-    it.state = VOMPSState(mps, state.operator, envs, state.iter + 1, ϵ)
+    it.state = VOMPSState(mps, state.operator, envs, state.iter + 1, ϵ, state.scratch)
 
     return (mps, envs, ϵ), it.state
 end
@@ -80,7 +81,7 @@ function localupdate_step!(
 
     # the allocator is shared between the sites, so it has to tolerate the scheduler running them
     # concurrently
-    allocator = default_allocator(state.mps, scheduler)
+    allocator = _vomps_allocator(state, scheduler)
     tforeach(eachsite(state.mps); scheduler) do site
         dst_ACs[site] = _localupdate_vomps_step!(
             site, state.mps, state.operator, state.envs;

@@ -54,12 +54,14 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
 end
 
 # Internal state of the VOMPS algorithm
-struct VOMPSState{S, O, E}
+struct VOMPSState{S, O, E, A}
     mps::S
     operator::O
     envs::E
     iter::Int
     ϵ::Float64
+    "scratch space of the serial parts of an iteration, reused between iterations"
+    scratch::A
 end
 
 function leading_boundary(
@@ -76,11 +78,12 @@ function dominant_eigsolve(
     @assert which === :LM "VOMPS only supports the LM eigenvalue problem"
     log = IterLog(alg)
     iter = 0
-    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)
+    scratch = default_allocator(mps, SerialScheduler())
+    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator = scratch)
     alg_environments = adapt_solver(alg.alg_environments; iter, g_global = ϵ)
     recalculate!(envs, mps, operator, mps, alg_environments)
 
-    state = VOMPSState(mps, operator, envs, iter, ϵ)
+    state = VOMPSState(mps, operator, envs, iter, ϵ, scratch)
     it = IterativeSolver(alg, state)
 
     return with_verbosity(; alg.verbosity) do
@@ -112,10 +115,10 @@ function Base.iterate(it::IterativeSolver{<:VOMPS}, state::VOMPSState)
     mps, envs = it.finalize(state.iter, mps, state.operator, envs)::typeof((mps, envs))
 
     # error criterion
-    ϵ = calc_galerkin(mps, state.operator, mps, envs; it.backend)
+    ϵ = calc_galerkin(mps, state.operator, mps, envs; it.backend, allocator = state.scratch)
 
     # update state
-    it.state = VOMPSState(mps, state.operator, envs, state.iter + 1, ϵ)
+    it.state = VOMPSState(mps, state.operator, envs, state.iter + 1, ϵ, state.scratch)
 
     return (mps, envs, ϵ), it.state
 end
@@ -129,7 +132,7 @@ function localupdate_step!(
     ACs = similar(mps.AC)
     dst_ACs = state.mps isa Multiline ? eachcol(ACs) : ACs
 
-    allocator = default_allocator(mps, scheduler)
+    allocator = _vomps_allocator(state, scheduler)
     tforeach(eachsite(mps); scheduler) do site
         dst_ACs[site] = _localupdate_vomps_step!(
             site, mps, state.operator, state.envs;
@@ -140,6 +143,10 @@ function localupdate_step!(
 
     return ACs
 end
+
+# the persistent scratch space may only serve the sites if they are not run concurrently
+_vomps_allocator(state::VOMPSState, ::SerialScheduler) = state.scratch
+_vomps_allocator(state::VOMPSState, scheduler) = default_allocator(state.mps, scheduler)
 
 function _localupdate_vomps_step!(
         site, mps, operator, envs; alg_orth = Defaults.alg_orth(),
