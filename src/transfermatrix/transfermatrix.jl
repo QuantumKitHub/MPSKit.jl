@@ -1,13 +1,13 @@
 abstract type AbstractTransferMatrix end;
 
 # single site transfer
-struct SingleTransferMatrix{A <: AbstractTensorMap, B, C <: AbstractTensorMap, Ba, Al} <:
+struct SingleTransferMatrix{A <: AbstractTensorMap, B, C <: AbstractTensorMap, Bk, Al} <:
     AbstractTransferMatrix
     above::A
     middle::B
     below::C
     isflipped::Bool
-    backend::Ba 
+    backend::Bk
     allocator::Al
 end
 
@@ -36,7 +36,9 @@ end
 
 #flip em
 function TensorKit.flip(tm::SingleTransferMatrix)
-    return SingleTransferMatrix(tm.above, tm.middle, tm.below, !tm.isflipped, tm.backend, tm.allocator)
+    return SingleTransferMatrix(
+        tm.above, tm.middle, tm.below, !tm.isflipped, tm.backend, tm.allocator
+    )
 end;
 TensorKit.flip(tm::ProductTransferMatrix) = ProductTransferMatrix(flip.(reverse(tm.tms)));
 TensorKit.flip(tm::RegTransferMatrix) = RegTransferMatrix(flip(tm.tm), tm.rvec, tm.lvec);
@@ -46,75 +48,143 @@ Base.:*(tm::AbstractTransferMatrix, vec) = tm(vec);
 Base.:*(vec, tm::AbstractTransferMatrix) = flip(tm)(vec);
 
 # TransferMatrix acting as a function
-(d::ProductTransferMatrix)(vec) = foldr((a, b) -> a(b), d.tms; init = vec);
+function (d::ProductTransferMatrix)(vec)
+    length(d.tms) > 1 || return foldr((a, b) -> a(b), d.tms; init = vec)
+    allocator = last(d.tms).allocator
+    if !(vec isa TensorMap) || allocator isa DefaultAllocator ||
+            !all(tm -> tm isa SingleTransferMatrix && tm.allocator === allocator, d.tms)
+        return foldr((a, b) -> a(b), d.tms; init = vec)
+    end
+    return _apply_buffered(d.tms, vec, allocator)
+end
+
+# Apply a product of single-site transfer matrices, holding the intermediate (per-site) results
+# in temporary scratch memory of `allocator` rather than leaving them to the garbage collector.
+# The final result is a regular allocation, unless `outalloc` is given, in which case it is a
+# temporary of that allocator which the caller releases. Falls back to the out-of-place
+# application whenever no in-place transfer is available.
+function _apply_buffered(tms::AbstractVector, vec::TensorMap, allocator, outalloc = nothing)
+    # check that every step has an in-place implementation, and gather the output type
+    T = scalartype(vec)
+    V = space(vec)
+    for k in reverse(eachindex(tms))
+        tm = tms[k]
+        V = _transfer_space(tm, V)
+        isnothing(V) && return foldr((a, b) -> a(b), tms; init = vec)
+        T = promote_type(
+            T, scalartype(tm.above), scalartype(tm.below), _scalartype(tm.middle)
+        )
+    end
+    M = TensorKit.similarstoragetype(storagetype(vec), T)
+    TT(W) = tensormaptype(spacetype(W), numout(W), numin(W), M)
+
+    # the output has to outlive the intermediates, so it is allocated before them
+    out = isnothing(outalloc) ? TT(V)(undef, V) :
+        TensorOperations.tensoralloc(TT(V), V, Val(true), outalloc)
+
+    cp = allocator_checkpoint!(allocator)
+    x = vec
+    for k in reverse(eachindex(tms))
+        tm = tms[k]
+        if k == firstindex(tms)
+            y = out
+        else
+            W = _transfer_space(tm, space(x))
+            y = TensorOperations.tensoralloc(TT(W), W, Val(true), allocator)
+        end
+        _apply_inplace!(y, tm, x)
+        # the reset below does not release anything for allocators that do not use a stack
+        x === vec || TensorOperations.tensorfree!(x, allocator)
+        x = y
+    end
+    allocator_reset!(allocator, cp)
+    return out
+end
+
+# outputs of transfer matrices in the scratch space of a Krylov solve, see `apply_into_scratch`
+function apply_into_scratch(tm::SingleTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    isnothing(_transfer_space(tm, space(x))) && return tm(x)
+    return _apply_buffered((tm,), x, scratch, scratch)
+end
+function apply_into_scratch(d::ProductTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    all(tm -> tm isa SingleTransferMatrix, d.tms) || return d(x)
+    return _apply_buffered(d.tms, x, scratch, scratch)
+end
+function apply_into_scratch(d::RegTransferMatrix, x::TensorMap, scratch::BufferAllocator)
+    return regularize!(apply_into_scratch(d.tm, x, scratch), d.lvec, d.rvec)
+end
+
+_scalartype(::Nothing) = Bool
+_scalartype(x) = scalartype(x)
+
+function _transfer_space(tm::SingleTransferMatrix, V)
+    return tm.isflipped ? _transfer_left_space(V, tm.middle, tm.above, tm.below) :
+        _transfer_right_space(V, tm.middle, tm.above, tm.below)
+end
+
+function _apply_inplace!(y, tm::SingleTransferMatrix, x)
+    return if tm.isflipped
+        transfer_left!(
+            y, x, tm.middle, tm.above, tm.below, One(), Zero();
+            tm.backend, tm.allocator
+        )
+    else
+        transfer_right!(
+            y, x, tm.middle, tm.above, tm.below, One(), Zero();
+            tm.backend, tm.allocator
+        )
+    end
+end
 function (d::SingleTransferMatrix)(vec)
     return if d.isflipped
-        transfer_left(vec, d.middle, d.above, d.below, d.backend, d.allocator)
+        transfer_left(vec, d.middle, d.above, d.below; d.backend, d.allocator)
     else
-        transfer_right(vec, d.middle, d.above, d.below, d.backend, d.allocator)
+        transfer_right(vec, d.middle, d.above, d.below; d.backend, d.allocator)
     end
 end;
-# `ProductTransferMatrix` has no `backend`/`allocator` of its own (only the `SingleTransferMatrix`s
-# it's built from do); fall back to the first constituent's, matching how they're all
-# constructed with the same shared `backend`/`allocator` in `TransferMatrix(::AbstractVector, ...)`.
-_backend(tm::SingleTransferMatrix) = tm.backend
-_backend(tm::ProductTransferMatrix) = _backend(first(tm.tms))
-_allocator(tm::SingleTransferMatrix) = tm.allocator
-_allocator(tm::ProductTransferMatrix) = _allocator(first(tm.tms))
-
-(d::RegTransferMatrix)(vec) = regularize!(d.tm * vec, d.lvec, d.rvec, _backend(d.tm), _allocator(d.tm));
+(d::RegTransferMatrix)(vec) = regularize!(d.tm * vec, d.lvec, d.rvec);
 
 # constructors
-TransferMatrix(a) = TransferMatrix(a, nothing, a);
-TransferMatrix(a, b) = TransferMatrix(a, nothing, b);
-function TransferMatrix(a::AbstractTensorMap, b, c::AbstractTensorMap, isflipped = false; 
+TransferMatrix(a; kwargs...) = TransferMatrix(a, nothing, a; kwargs...);
+TransferMatrix(a, b; kwargs...) = TransferMatrix(a, nothing, b; kwargs...);
+function TransferMatrix(
+        a::AbstractTensorMap, b, c::AbstractTensorMap, isflipped = false;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     return SingleTransferMatrix(a, b, c, isflipped, backend, allocator)
 end
-function TransferMatrix(a::AbstractVector, b, c::AbstractVector, isflipped = false;
+function TransferMatrix(
+        a::AbstractVector, b, c::AbstractVector, isflipped = false;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    # `b === nothing` (bare AL/AR transfer, no MPO) can't be `zip`ped directly: `Nothing`
-    # doesn't support `iterate`, and `map` over a `Zip` tries to compute its `length` up
-    # front, which fails immediately on a `Nothing` operand. `Iterators.repeated(nothing)`
-    # is infinite, so `zip` correctly truncates to the length of `a`/`c` instead.
-    bs = b === nothing ? Iterators.repeated(nothing) : b
-    tot = ProductTransferMatrix(convert(Vector, map(x-> TransferMatrix(x..., isflipped; backend = backend, allocator = allocator), zip(a, bs, c))))
+    tot = ProductTransferMatrix(
+        convert(Vector, TransferMatrix.(a, b, c; backend, allocator))
+    )
     return isflipped ? flip(tot) : tot
 end
 
 regularize(t::AbstractTransferMatrix, lvec, rvec) = RegTransferMatrix(t, lvec, rvec);
 
-function regularize!(v::MPSBondTensor, lvec::MPSBondTensor, rvec::MPSBondTensor,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
-    )
-    return @plansor backend = backend allocator = allocator v[-1; -2] -= lvec[1; 2] * v[2; 1] * rvec[-1; -2]
+function regularize!(v::MPSBondTensor, lvec::MPSBondTensor, rvec::MPSBondTensor)
+    return @plansor v[-1; -2] -= lvec[1; 2] * v[2; 1] * rvec[-1; -2]
 end
 
-function regularize!(v::MPSTensor, lvec::MPSBondTensor, rvec::MPSBondTensor,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
-    )
-    return @plansor backend = backend allocator = allocator v[-1 -2; -3] -= lvec[1; 2] * v[2 -2; 1] * rvec[-1; -3]
+function regularize!(v::MPSTensor, lvec::MPSBondTensor, rvec::MPSBondTensor)
+    return @plansor v[-1 -2; -3] -= lvec[1; 2] * v[2 -2; 1] * rvec[-1; -3]
 end
 
 function regularize!(
         v::AbstractTensorMap{T, S, 1, 2} where {T, S}, lvec::MPSBondTensor,
-        rvec::MPSBondTensor,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
+        rvec::MPSBondTensor
     )
-    return @plansor backend = backend allocator = allocator v[-1; -2 -3] -= lvec[1; 2] * v[2; -2 1] * rvec[-1; -3]
+    return @plansor v[-1; -2 -3] -= lvec[1; 2] * v[2; -2 1] * rvec[-1; -3]
 end
 
-function regularize!(v::MPOTensor, lvec::MPSTensor, rvec::MPSTensor, 
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
-    )
-    return @plansor backend = backend allocator = allocator v[-1 -2; -3 -4] -= v[1 2; -3 3] * lvec[3 2; 1] * rvec[-1 -2; -4]
+function regularize!(v::MPOTensor, lvec::MPSTensor, rvec::MPSTensor)
+    return @plansor v[-1 -2; -3 -4] -= v[1 2; -3 3] * lvec[3 2; 1] * rvec[-1 -2; -4]
 end
 
-function regularize!(v::MPOTensor, lvec::MPSBondTensor, rvec::MPSBondTensor,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
-    )
-    λ = @plansor backend = backend allocator = allocator lvec[2; 1] * removeunit(removeunit(v, 3), 2)[1; 2]
+function regularize!(v::MPOTensor, lvec::MPSBondTensor, rvec::MPSBondTensor)
+    λ = @plansor lvec[2; 1] * removeunit(removeunit(v, 3), 2)[1; 2]
     return add!(v, insertleftunit(insertrightunit(rvec, 1; dual = isdual(space(v, 2))), 3), -λ)
 end

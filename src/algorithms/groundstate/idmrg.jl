@@ -12,11 +12,14 @@ $(TYPEDFIELDS)
 Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_boundary`](@ref), and [`approximate`](@ref).
 """
 @kwdef struct IDMRG{A, B} <: Algorithm
-    "tolerance for convergence criterium"
+    "convergence tolerance on the change of the center bond tensor over a sweep, see [Ground state accuracy](@ref)"
     tol::Float64 = Defaults.tol
 
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+
+    "minimal amount of iterations"
+    miniter::Int = 1
 
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
@@ -29,6 +32,14 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, backend::B
+        ) where {A, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, B}(tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, backend)
+    end
 end
 
 """
@@ -45,11 +56,14 @@ $(TYPEDFIELDS)
 Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_boundary`](@ref), and [`approximate`](@ref).
 """
 @kwdef struct IDMRG2{A, S, B} <: Algorithm
-    "tolerance for convergence criterium"
+    "convergence tolerance on the change of the center bond tensor over a sweep, see [Ground state accuracy](@ref)"
     tol::Float64 = Defaults.tol
 
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+
+    "minimal amount of iterations"
+    miniter::Int = 1
 
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
@@ -68,25 +82,38 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
+
+    function IDMRG2(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve::A, alg_svd::S, trunc,
+            backend::B
+        ) where {A, S, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, S, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_svd, trunc, backend
+        )
+    end
 end
 
-# Internal state of the IDMRG algorithm
-struct IDMRGState{S, O, E, T, A}
+# Internal state of the IDMRG/IDMRG2 algorithms
+struct IDMRGState{S, O, E, V, T, TO, A}
     mps::S
     operator::O
     envs::E
     iter::Int
     ϵ::Float64 # TODO: Could be any <:Real
+    truncation_errors::V
     energy::T
-    timeroutput::TimerOutput
+    timeroutput::TO
     allocator::A
 end
 function IDMRGState{T}(
-        mps::S, operator::O, envs::E, iter::Int, ϵ::Float64, energy,
-        timeroutput::TimerOutput, allocator::A,
-    ) where {S, O, E, T, A}
-    return IDMRGState{S, O, E, T, A}(
-        mps, operator, envs, iter, ϵ, T(energy), timeroutput, allocator
+        mps::S, operator::O, envs::E, iter::Int, ϵ::Float64,
+        truncation_errors::V, energy,
+        timeroutput::TO, allocator::A,
+    ) where {S, O, E, V, T, TO, A}
+    return IDMRGState{S, O, E, V, T, TO, A}(
+        mps, operator, envs, iter, ϵ, truncation_errors, T(energy), timeroutput, allocator
     )
 end
 
@@ -97,9 +124,8 @@ end
 function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_type <: Union{<:IDMRG, <:IDMRG2}}
     (length(mps) ≤ 1 && alg isa IDMRG2) && throw(ArgumentError("unit cell should be >= 2"))
     name = alg isa IDMRG ? "IDMRG" : "IDMRG2"
-    log = IterLog(name)
-    timeroutput = TimerOutput(name)
-    alg.verbosity > 3 || disable_timer!(timeroutput)
+    log = IterLog(alg)
+    timeroutput = alg.verbosity > 3 ? TimerOutput(name) : NoTimerOutput()
     mps = copy(mps)
     iter = 0
     # the sweeps are serial, so one allocator serves the whole solve
@@ -107,56 +133,53 @@ function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator)
     E = zero(TensorOperations.promote_contract(scalartype(mps), scalartype(operator)))
 
-    LoggingExtras.withlevel(; alg.verbosity) do
-        @infov 2 begin
+    with_verbosity(; alg.verbosity) do
+        @log_initialization begin
             E = expectation_value(mps, operator, envs)
             loginit!(log, ϵ, E)
         end
     end
 
-    state = IDMRGState(mps, operator, envs, iter, ϵ, E, timeroutput, allocator)
+    ϵ_truncs = zeros(real(scalartype(mps)), length(mps))
+    state = IDMRGState(mps, operator, envs, iter, ϵ, ϵ_truncs, E, timeroutput, allocator)
     it = IterativeSolver(alg, state)
 
-    return LoggingExtras.withlevel(; alg.verbosity) do
+    return with_verbosity(; alg.verbosity) do
         for (mps, envs, ϵ, ΔE) in it
-            if ϵ ≤ alg.tol
-                @infov 4 timeroutput
-                @infov 2 logfinish!(log, it.iter, ϵ, ΔE)
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_convergence logfinish!(log, it.iter, ϵ, ΔE)
                 break
             end
             if it.iter ≥ alg.maxiter
-                @infov 4 timeroutput
-                @warnv 1 logcancel!(log, it.iter, ϵ, ΔE)
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_nonconvergence logcancel!(log, it.iter, ϵ, ΔE)
                 break
             end
-            @infov 3 logiter!(log, it.iter, ϵ, ΔE)
+            @log_iteration logiter!(log, it.iter, ϵ, ΔE)
         end
 
         alg_gauge = adapt_solver(alg.alg_gauge; iter = it.state.iter, g_global = it.state.ϵ)
         ψ′ = InfiniteMPS(it.state.mps.AR; alg_gauge.tol, alg_gauge.maxiter)
-        envs = recalculate!(it.state.envs, ψ′, it.state.operator, ψ′)
-        return ψ′, envs, it.state.ϵ
+        envs = recalculate!(it.state.envs, ψ′, it.state.operator, ψ′; alg.backend)
+        info = AlgorithmInfo(;
+            converged = it.state.ϵ <= alg.tol, bondresidual = it.state.ϵ,
+            truncation_errors = alg isa IDMRG2 ? it.state.truncation_errors : nothing,
+            numiter = it.state.iter
+        )
+        return ψ′, envs, info
     end
 end
 
 function Base.iterate(
-        it::IterativeSolver{alg_type}, state::IDMRGState{<:Any, <:Any, <:Any, T} = it.state
+        it::IterativeSolver{alg_type}, state::IDMRGState{<:InfiniteMPS, <:Any, <:Any, <:Any, T}
     ) where {alg_type <: Union{<:IDMRG, <:IDMRG2}, T}
     timeroutput = state.timeroutput
-    mps, envs, C_old, E_new = @timeit timeroutput "localupdate" localupdate_step!(it, state)
+    ϵ_truncs = zero(state.truncation_errors) # fresh each sweep, filled by the sweep itself
+    mps, envs, C_old, E_new = @timeit timeroutput "localupdate" localupdate_step!(it, state, ϵ_truncs)
 
     # error criterion
-    C = mps.C[0]
-    space_C_old = _firstspace(C_old)
-    space_C = _firstspace(C)
-    if space_C != space_C_old
-        smallest = infimum(space_C_old, space_C)
-        e1 = isometry(space_C_old, smallest)
-        e2 = isometry(space_C, smallest)
-        ϵ = norm(e2' * C * e2 - e1' * C_old * e1)
-    else
-        ϵ = norm(C - C_old)
-    end
+    ϵ = bond_change(C_old, mps.C[0])
 
     # New energy
     ΔE = (E_new - state.energy) / 2
@@ -164,14 +187,14 @@ function Base.iterate(
 
     # update state
     it.state = IDMRGState{T}(
-        mps, state.operator, envs, state.iter + 1, ϵ, E_new, timeroutput, state.allocator,
+        mps, state.operator, envs, state.iter + 1, ϵ, ϵ_truncs, E_new, timeroutput, state.allocator,
     )
 
     return (mps, envs, ϵ, ΔE), it.state
 end
 
 function localupdate_step!(
-        it::IterativeSolver{<:IDMRG}, state
+        it::IterativeSolver{<:IDMRG}, state, ϵ_truncs
     )
     alg_eigsolve = adapt_solver(it.alg_eigsolve; iter = state.iter, g_global = state.ϵ)
     return _localupdate_sweep_idmrg!(
@@ -181,18 +204,18 @@ function localupdate_step!(
 end
 
 function localupdate_step!(
-        it::IterativeSolver{<:IDMRG2}, state
+        it::IterativeSolver{<:IDMRG2}, state, ϵ_truncs
     )
     alg_eigsolve = adapt_solver(it.alg_eigsolve; iter = state.iter, g_global = state.ϵ)
     return _localupdate_sweep_idmrg2!(
         state.mps, state.operator, state.envs, alg_eigsolve,
-        it.trunc, it.alg_svd, state.timeroutput;
+        it.trunc, it.alg_svd, state.timeroutput, ϵ_truncs;
         it.backend, state.allocator,
     )
 end
 
 function _localupdate_sweep_idmrg!(
-        ψ, H, envs, alg_eigsolve, timeroutput::TimerOutput;
+        ψ, H, envs, alg_eigsolve, timeroutput;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     local E
@@ -201,7 +224,7 @@ function _localupdate_sweep_idmrg!(
     for pos in 1:length(ψ)
         @timeit timeroutput "AC_eigsolve" begin
             h = AC_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve)
+            _, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "ortho_step" begin
             if pos == length(ψ)
@@ -211,26 +234,26 @@ function _localupdate_sweep_idmrg!(
                 ψ.AL[pos], ψ.C[pos] = left_orth!(ψ.AC[pos]; positive = true)
             end
         end
-        @timeit timeroutput "transfer_env" transfer_leftenv!(envs, ψ, H, ψ, pos + 1)
+        @timeit timeroutput "transfer_env" transfer_leftenv!(envs, ψ, H, ψ, pos + 1; backend, allocator)
     end
 
     # right to left sweep
     for pos in length(ψ):-1:1
         @timeit timeroutput "AC_eigsolve" begin
             h = AC_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            E, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve)
+            E, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "ortho_step" begin
             ψ.C[pos - 1], temp = right_orth!(_transpose_tail(ψ.AC[pos]; copy = (pos == 1)); positive = true)
             ψ.AR[pos] = _transpose_front(temp)
         end
-        @timeit timeroutput "transfer_env" transfer_rightenv!(envs, ψ, H, ψ, pos - 1)
+        @timeit timeroutput "transfer_env" transfer_rightenv!(envs, ψ, H, ψ, pos - 1; backend, allocator)
     end
     return ψ, envs, C_old, E
 end
 
 function _localupdate_sweep_idmrg2!(
-        ψ, H, envs, alg_eigsolve, alg_trunc, alg_svd, timeroutput::TimerOutput;
+        ψ, H, envs, alg_eigsolve, alg_trunc, alg_svd, timeroutput, ϵ_truncs::AbstractVector;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     # @timeit wraps its body in try-finally, which is a new lexical scope: declare locals
@@ -241,10 +264,10 @@ function _localupdate_sweep_idmrg2!(
         @timeit timeroutput "AC2_eigsolve" begin
             ac2 = AC2(ψ, pos; kind = :ACAR)
             h_ac2 = AC2_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "svd_trunc" begin
-            al, c, ar = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
+            al, c, ar, ϵ_truncs[pos] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
             normalize!(c)
 
             ψ.AL[pos] = al
@@ -253,8 +276,8 @@ function _localupdate_sweep_idmrg2!(
             ψ.AC[pos + 1] = _transpose_front(c * ar)
         end
         @timeit timeroutput "transfer_env" begin
-            transfer_leftenv!(envs, ψ, H, ψ, pos + 1)
-            transfer_rightenv!(envs, ψ, H, ψ, pos)
+            transfer_leftenv!(envs, ψ, H, ψ, pos + 1; backend, allocator)
+            transfer_rightenv!(envs, ψ, H, ψ, pos; backend, allocator)
         end
     end
 
@@ -264,10 +287,10 @@ function _localupdate_sweep_idmrg2!(
     @timeit timeroutput "AC2_eigsolve" begin
         ac2 = AC2(ψ, 0; kind = :ALAC)
         h_ac2 = AC2_hamiltonian(0, ψ, H, ψ, envs; backend, allocator)
-        _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+        _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
     end
     @timeit timeroutput "svd_trunc" begin
-        al, c, ar = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
+        al, c, ar, ϵ_truncs[end] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
         normalize!(c)
 
         ψ.AL[end] = al
@@ -283,8 +306,8 @@ function _localupdate_sweep_idmrg2!(
 
     # update environments
     @timeit timeroutput "transfer_env" begin
-        transfer_leftenv!(envs, ψ, H, ψ, 1)
-        transfer_rightenv!(envs, ψ, H, ψ, 0)
+        transfer_leftenv!(envs, ψ, H, ψ, 1; backend, allocator)
+        transfer_rightenv!(envs, ψ, H, ψ, 0; backend, allocator)
     end
 
     # sweep from right to left
@@ -292,10 +315,10 @@ function _localupdate_sweep_idmrg2!(
         @timeit timeroutput "AC2_eigsolve" begin
             ac2 = AC2(ψ, pos; kind = :ALAC)
             h_ac2 = AC2_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "svd_trunc" begin
-            al, c, ar = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
+            al, c, ar, ϵ_truncs[pos] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
             normalize!(c)
 
             ψ.AL[pos] = al
@@ -305,8 +328,8 @@ function _localupdate_sweep_idmrg2!(
             ψ.AC[pos + 1] = _transpose_front(c * ar)
         end
         @timeit timeroutput "transfer_env" begin
-            transfer_leftenv!(envs, ψ, H, ψ, pos + 1)
-            transfer_rightenv!(envs, ψ, H, ψ, pos)
+            transfer_leftenv!(envs, ψ, H, ψ, pos + 1; backend, allocator)
+            transfer_rightenv!(envs, ψ, H, ψ, pos; backend, allocator)
         end
     end
 
@@ -316,10 +339,10 @@ function _localupdate_sweep_idmrg2!(
     @timeit timeroutput "AC2_eigsolve" begin
         ac2 = AC2(ψ, 0; kind = :ACAR)
         h_ac2 = AC2_hamiltonian(0, ψ, H, ψ, envs; backend, allocator)
-        E, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+        E, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
     end
     @timeit timeroutput "svd_trunc" begin
-        al, c, ar = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
+        al, c, ar, ϵ_truncs[end] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
         normalize!(c)
 
         ψ.AL[end] = al
@@ -331,8 +354,8 @@ function _localupdate_sweep_idmrg2!(
     end
 
     @timeit timeroutput "transfer_env" begin
-        transfer_leftenv!(envs, ψ, H, ψ, 1)
-        transfer_rightenv!(envs, ψ, H, ψ, 0)
+        transfer_leftenv!(envs, ψ, H, ψ, 1; backend, allocator)
+        transfer_rightenv!(envs, ψ, H, ψ, 0; backend, allocator)
     end
     return ψ, envs, C_old, E
 end

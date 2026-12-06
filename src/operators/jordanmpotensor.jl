@@ -162,6 +162,14 @@ end
 function jordanmpotensortype(::Type{O}) where {O <: AbstractTensorMap}
     return jordanmpotensortype(spacetype(O), storagetype(O))
 end
+function Base.promote_rule(::Type{O1}, ::Type{O2}) where {O1 <: JordanMPOTensor, O2 <: JordanMPOTensor}
+    O1 === O2 && return O1
+    spacetype(O1) === spacetype(O2) ||
+        throw(ArgumentError("cannot promote JordanMPOTensor types with different spacetypes"))
+    T = promote_type(scalartype(O1), scalartype(O2))
+    A = TensorKit.similarstoragetype(storagetype(O1), T)
+    return jordanmpotensortype(spacetype(O1), A)
+end
 function Base.similar(W::JordanMPOTensor, ::Type{T}) where {T <: Number}
     TE = TensorKit.similarstoragetype(TensorKit.storagetype(W), T)
     return jordanmpotensortype(spacetype(W), TE)(undef, space(W))
@@ -189,6 +197,21 @@ end
     τ = similar_braidingtensor(W, eachspace(W)[K])
     return isone(c) ? TensorMap(τ) : scale!(TensorMap(τ), c)
 end
+
+"""
+    _jordan_entry(W, K::CartesianIndex{4}) -> (O, c)
+
+Lightweight access to the (nonzero) entry of a block MPO tensor `W` at virtual position `K`,
+such that the entry equals `c * O`. For a `JordanMPOTensor`, scalar multiples of the identity
+are returned as `(BraidingTensor, c)` without materializing a dense tensor, and genuine
+operators as `(tensor, One())`. Should only be called for keys `K` with `haskey(W, K)`.
+"""
+@propagate_inbounds function _jordan_entry(W::JordanMPOTensor, K::CartesianIndex{4})
+    c = get(W.scalars, K, nothing)
+    c === nothing || return similar_braidingtensor(W, eachspace(W)[K]), c
+    return W.tensors[K], One()
+end
+_jordan_entry(W::AbstractTensorMap, K::CartesianIndex{4}) = W[K], One()
 
 # reduced-leg blocks reconstructed from `tensors` and `scalars`
 function _jordan_A(W::JordanMPOTensor)

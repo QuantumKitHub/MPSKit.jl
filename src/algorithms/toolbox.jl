@@ -22,7 +22,7 @@ function entropy(spectrum::TensorKit.SectorVector{T}) where {T}
     for (c, b) in pairs(spectrum)
         s = sum(b; init = zero(S)) do x
             x² = x^2
-            return x < tol ? zero(x) : x² * log(x²)
+            return x <= tol ? zero(x) : x² * log(x²)
         end
         S += oftype(S, dim(c) * s)
     end
@@ -59,12 +59,19 @@ Concretely, this is the overlap of the current state with the single-site deriva
 - `backend = DefaultBackend()`: backend for the tensor contractions of the derivative.
 - `allocator = DefaultAllocator()`: allocator serving their scratch space. A sweep that already
   holds one should pass it, rather than leaving this contraction to the garbage collector.
+- `prepare = false`: build the derivative at `pos` from the prepared halves cached in the
+  environments, if they hold them. Preparing costs more than one unprepared application, but an
+  effective Hamiltonian at `pos` built afterwards reuses the halves that are still current.
 """
 function calc_galerkin(
-        pos::Int, below, operator, above, envs;
+        pos::Int, below, operator, above, envs; prepare::Bool = false,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    AC´ = AC_projection(pos, below, operator, above, envs; backend, allocator)
+    AC´ = if prepare && has_halves(envs)
+        AC_hamiltonian(pos, below, operator, above, envs; backend, allocator) * above.AC[pos]
+    else
+        AC_projection(pos, below, operator, above, envs; backend, allocator)
+    end
     normalize!(AC´)
     return norm(project_complement!(AC´, below.AL[pos]))
 end
@@ -74,6 +81,11 @@ function calc_galerkin(pos::CartesianIndex{2}, below, operator, above, envs; kwa
 end
 function calc_galerkin(below, operator, above, envs; kwargs...)
     return maximum(eachindex(below)) do pos
+        return calc_galerkin(pos, below, operator, above, envs; kwargs...)
+    end
+end
+function calc_galerkin(below::Multiline, operator, above, envs; kwargs...)
+    return maximum(CartesianIndices((length(below), width(below)))) do pos
         return calc_galerkin(pos, below, operator, above, envs; kwargs...)
     end
 end
@@ -115,16 +127,13 @@ function variance(
             state.AC[i], envs.GLs[i], H[i][:, :, :, end], envs.GRs[i][end]
         )
     end
-    lattice = physicalspace(H)
-    H_renormalized = InfiniteMPOHamiltonian(
-        lattice, i => e * id(storagetype(eltype(H)), lattice[i]) for (i, e) in enumerate(e_local)
-    )
-    return real(expectation_value(state, (H - H_renormalized)^2))
+    return real(expectation_value(state, (H - e_local)^2))
 end
 
 function variance(state::FiniteMPS, H::FiniteMPOHamiltonian, envs = environments(state, H, state))
-    H2 = H * H
-    return real(expectation_value(state, H2) - expectation_value(state, H, envs)^2)
+    E = expectation_value(state, H, envs)
+    λs = fill(E / length(H), length(H))
+    return real(expectation_value(state, (H - λs)^2))
 end
 
 function variance(state::FiniteQP, H::FiniteMPOHamiltonian, args...)

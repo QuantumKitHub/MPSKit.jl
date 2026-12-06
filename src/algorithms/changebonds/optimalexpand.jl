@@ -47,7 +47,7 @@ end
 
 # Simple wrapper to convert between diffrent type of InifniteMPS.
 function changebonds(
-        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ)
+        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ; alg.backend)
     )
     ψ′, envs′ = changebonds(
         convert(MultilineMPS, ψ), convert(MultilineMPO, operator), alg, Multiline([envs])
@@ -57,7 +57,7 @@ end
 
 function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::OptimalExpand,
-        envs = environments(ψ, H, ψ)
+        envs = environments(ψ, H, ψ; alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     T = eltype(ψ.AL)
@@ -81,11 +81,13 @@ function changebonds(
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ)
+    envs = environments(newψ, H, newψ; alg.backend)
     return newψ, envs
 end
 
-function changebonds(ψ::MultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ))
+function changebonds(
+        ψ::InfiniteMultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; alg.backend)
+    )
     allocator = default_allocator(ψ, SerialScheduler())
     TL = eltype(ψ.AL)
     AL′ = PeriodicMatrix{TL}(undef, size(ψ.AL))
@@ -93,7 +95,7 @@ function changebonds(ψ::MultilineMPS, H, alg::OptimalExpand, envs = environment
     AR′ = PeriodicMatrix{TR}(undef, size(ψ.AR))
 
     # determine optimal expansion spaces around bond i
-    for i in 1:size(ψ, 1), j in 1:size(ψ, 2)
+    for i in 1:size(ψ, 1), j in 1:width(ψ)
         AC2 = AC2_projection(
             CartesianIndex(i - 1, j), ψ, H, ψ, envs;
             kind = :ACAR, alg.backend, allocator
@@ -112,7 +114,7 @@ function changebonds(ψ::MultilineMPS, H, alg::OptimalExpand, envs = environment
     end
 
     newψ = _expand(ψ, AL′, AR′)
-    envs = environments(newψ, H, newψ) #  recalculate!(envs, newψ, H)
+    envs = environments(newψ, H, newψ; alg.backend)
     return newψ, envs
 end
 
@@ -124,14 +126,34 @@ function changebond!(
         # a sweep that already holds one should pass it: this is called once per site
         allocator = default_allocator(ψ, SerialScheduler()),
     )
-    bond = site
+    # two-site update from the projected effective Hamiltonian
+    AC2 = AC2_projection(site, ψ, H, ψ, envs; alg.backend, allocator)
+    return expand_from_projection!(site, Val(:right), ψ, AC2, alg; normalize)
+end
+function changebond!(
+        site::Int, ::Val{:left}, ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs;
+        normalize::Bool = true,
+        # a sweep that already holds one should pass it: this is called once per site
+        allocator = default_allocator(ψ, SerialScheduler()),
+    )
+    # two-site update from the projected effective Hamiltonian
+    AC2 = AC2_projection(site - 1, ψ, H, ψ, envs; alg.backend, allocator)
+    return expand_from_projection!(site, Val(:left), ψ, AC2, alg; normalize)
+end
+
+"""
+    expand_from_projection!(site, direction, ψ, AC2, alg::OptimalExpand; normalize = true)
+
+Expand the bond of `site` in `direction` of `ψ` from `AC2`, the projected two-site update of that
+bond, as [`changebond!`](@ref) does after forming it.
+"""
+function expand_from_projection!(
+        site::Int, ::Val{:right}, ψ::AbstractFiniteMPS, AC2, alg::OptimalExpand; normalize::Bool = true
+    )
     left = ψ.AC[site]
     right = ψ.AR[site + 1]
     NL = left_null(left)
     NR = right_null!(_transpose_tail(right; copy = true))
-
-    # two-site update from the projected effective Hamiltonian
-    AC2 = AC2_projection(bond, ψ, H, ψ, envs; alg.backend, allocator)
 
     # select the dominant directions in the complement of the current state
     g2 = adjoint(NL) * AC2 * adjoint(NR)
@@ -153,20 +175,13 @@ function changebond!(
     ψ.AC[site + 1] = (nc, nar)
     return ψ
 end
-function changebond!(
-        site::Int, ::Val{:left}, ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs;
-        normalize::Bool = true,
-        # a sweep that already holds one should pass it: this is called once per site
-        allocator = default_allocator(ψ, SerialScheduler()),
+function expand_from_projection!(
+        site::Int, ::Val{:left}, ψ::AbstractFiniteMPS, AC2, alg::OptimalExpand; normalize::Bool = true
     )
-    bond = site - 1
     left = ψ.AL[site - 1]
     right = ψ.AC[site]
     NL = left_null(left)
     NR = right_null!(_transpose_tail(right; copy = true))
-
-    # two-site update from the projected effective Hamiltonian
-    AC2 = AC2_projection(bond, ψ, H, ψ, envs; alg.backend, allocator)
 
     # select the dominant directions in the complement of the current state
     g2 = adjoint(NL) * AC2 * adjoint(NR)
@@ -179,7 +194,7 @@ function changebond!(
     right_tail = _transpose_tail(right)
     # embed `_transpose_tail(right)` into the enlarged codomain (zero weight in the new
     # directions), leaving the state unchanged
-    nc_space = (codomain(right_tail)[1] ⊕ space(Q, 3)') ← domain(right_tail)
+    nc_space = (codomain(right_tail)[1] ⊕ _lastspace(Q)') ← domain(right_tail)
     nc, Qr = lq_compact!(absorb!(zerovector!(similar(right_tail, nc_space)), right_tail))
     AL_exp = catdomain(left, Q)
 

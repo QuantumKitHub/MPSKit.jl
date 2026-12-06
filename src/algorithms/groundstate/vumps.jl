@@ -17,11 +17,14 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
 * [Vanderstraeten et al. SciPost Phys. Lect. Notes 7 (2019)](@cite vanderstraeten2019)
 """
 @kwdef struct VUMPS{F, B} <: Algorithm
-    "tolerance for convergence criterium"
+    "convergence tolerance on the Galerkin error, see [Ground state accuracy](@ref)"
     tol::Float64 = Defaults.tol
 
     "maximal amount of iterations"
     maxiter::Int = Defaults.maxiter
+
+    "minimal amount of iterations"
+    miniter::Int = 1
 
     "setting for how much information is displayed"
     verbosity::Int = Defaults.verbosity
@@ -46,17 +49,46 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
 
     "update the sites one at a time, regauging the MPS and recalculating the environments after each site"
     sequential::Bool = false
+
+    function VUMPS(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize::F, backend::B, parallel = true, sequential = false
+        ) where {F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{F, B}(
+            tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
+            finalize, backend, parallel, sequential
+        )
+    end
 end
 
 # Internal state of the VUMPS algorithm
-struct VUMPSState{S, O, E}
+struct VUMPSState{S, O, E, T, A}
     mps::S
     operator::O
     envs::E
     iter::Int
     ϵ::Float64
     which::Symbol
-    timeroutput::TimerOutput
+    timeroutput::T
+    scratch::A # see `vumps_scratch`
+end
+
+# Scratch allocators that persist across iterations, such that their buffers are sized by the
+# first solves and then reused. A local update takes a pair, for its `AC` and `C` solves, out of
+# the pool, and there are only as many pairs as there can be sites that are updated at the same
+# time, which bounds the memory that is held on to. One more allocator serves the serial work
+# (gauging and the error estimate).
+function vumps_scratch(alg::VUMPS, mps, scheduler = Defaults.scheduler[])
+    nsites = alg.sequential || scheduler isa SerialScheduler ? 1 :
+        min(length(eachsite(mps)), Threads.nthreads())
+    new_pair() = (
+        default_allocator(mps, SerialScheduler()), default_allocator(mps, SerialScheduler()),
+    )
+    pairs = Channel{typeof(new_pair())}(nsites)
+    foreach(_ -> put!(pairs, new_pair()), 1:nsites)
+    return (; pairs, serial = default_allocator(mps, SerialScheduler()))
 end
 
 function find_groundstate(
@@ -65,38 +97,45 @@ function find_groundstate(
     return dominant_eigsolve(operator, mps, alg, envs...; which = :SR)
 end
 
+# logged value: the energy for `find_groundstate`, the eigenvalue for `leading_boundary`
+vumps_objective(mps, operator, envs) = expectation_value(mps, operator, envs)
+vumps_objective(mps::MultilineMPS, operator, envs) = leading_eigenvalue(mps, operator, envs)
+
 function dominant_eigsolve(
-        operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments);
+        operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments; alg.backend);
         which
     )
-    log = IterLog("VUMPS")
-    timeroutput = TimerOutput("VUMPS")
-    alg.verbosity > 3 || disable_timer!(timeroutput)
+    log = IterLog(alg)
+    timeroutput = alg.verbosity > 3 ? TimerOutput("VUMPS") : NoTimerOutput()
     iter = 0
 
     mps = copy(mps)
-    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)
+    scratch = vumps_scratch(alg, mps)
+    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator = scratch.serial)
     alg_environments = adapt_solver(alg.alg_environments; iter, g_global = ϵ)
-    recalculate!(envs, mps, operator, mps, alg_environments; timeroutput)
+    recalculate!(
+        envs, mps, operator, mps, alg_environments;
+        timeroutput, alg.backend
+    )
 
-    state = VUMPSState(mps, operator, envs, iter, ϵ, which, timeroutput)
+    state = VUMPSState(mps, operator, envs, iter, ϵ, which, timeroutput, scratch)
     it = IterativeSolver(alg, state)
 
-    result = LoggingExtras.withlevel(; alg.verbosity) do
-        @infov 2 loginit!(log, ϵ, sum(expectation_value(mps, operator, envs)))
+    result = with_verbosity(; alg.verbosity) do
+        @log_initialization loginit!(log, ϵ, vumps_objective(mps, operator, envs))
 
         for (mps, envs, ϵ) in it
-            if ϵ ≤ alg.tol
-                @infov 4 timeroutput
-                @infov 2 logfinish!(log, it.iter, ϵ, expectation_value(mps, operator, envs))
-                return mps, envs, ϵ
+            if ϵ ≤ alg.tol && it.iter ≥ alg.miniter
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_convergence logfinish!(log, it.iter, ϵ, vumps_objective(mps, operator, envs))
+                return mps, envs, AlgorithmInfo(; converged = true, galerkin = ϵ, numiter = it.iter)
             end
             if it.iter ≥ alg.maxiter
-                @infov 4 timeroutput
-                @warnv 1 logcancel!(log, it.iter, ϵ, expectation_value(mps, operator, envs))
-                return mps, envs, ϵ
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_nonconvergence logcancel!(log, it.iter, ϵ, vumps_objective(mps, operator, envs))
+                return mps, envs, AlgorithmInfo(; converged = false, galerkin = ϵ, numiter = it.iter)
             end
-            @infov 3 logiter!(log, it.iter, ϵ, expectation_value(mps, operator, envs))
+            @log_iteration logiter!(log, it.iter, ϵ, vumps_objective(mps, operator, envs))
         end
 
         # this should never be reached
@@ -106,7 +145,7 @@ function dominant_eigsolve(
     return result
 end
 
-function Base.iterate(it::IterativeSolver{<:VUMPS}, state = it.state)
+function Base.iterate(it::IterativeSolver{<:VUMPS}, state::VUMPSState)
     timeroutput = state.timeroutput
     if it.sequential
         mps, envs = sequential_step!(it, state)
@@ -123,12 +162,12 @@ function Base.iterate(it::IterativeSolver{<:VUMPS}, state = it.state)
 
     # error criterion
     ϵ = @timeit timeroutput "calc_galerkin" calc_galerkin(
-        mps, state.operator, mps, envs; it.backend
+        mps, state.operator, mps, envs; it.backend, allocator = state.scratch.serial
     )
 
     # update state
     it.state = VUMPSState(
-        mps, state.operator, envs, state.iter + 1, ϵ, state.which, timeroutput,
+        mps, state.operator, envs, state.iter + 1, ϵ, state.which, timeroutput, state.scratch
     )
 
     return (mps, envs, ϵ), it.state
@@ -141,7 +180,8 @@ function sequential_step!(it::IterativeSolver{<:VUMPS}, state)
     mps, envs = state.mps, state.envs
     for site in eachsite(mps)
         substate = VUMPSState(
-            mps, state.operator, envs, state.iter, state.ϵ, state.which, timeroutput
+            mps, state.operator, envs, state.iter, state.ϵ, state.which, timeroutput,
+            state.scratch
         )
         ACs = @timeit timeroutput "localupdate" localupdate_step!(
             it, substate; sites = (site,)
@@ -166,18 +206,25 @@ function localupdate_step!(
     ACs = mps.AL
     dst_ACs = mps isa Multiline ? eachcol(ACs) : ACs
 
-    tree_point = String[section.name for section in state.timeroutput.timer_stack]
-    allocator = default_allocator(mps, scheduler)
-    tforeach(sites; scheduler) do site
-        sub_timeroutput = TimerOutput()
-        dst_ACs[site] = _localupdate_vumps_step!(
-            site, mps, state.operator, state.envs, src_ACs[site], src_Cs[site];
-            alg_orth, state.which, alg_eigsolve,
-            timeroutput = sub_timeroutput, it.backend, allocator,
-            it.parallel, scheduler,
-        )
-        state.timeroutput.enabled &&
-            merge!(state.timeroutput, sub_timeroutput; tree_point)
+    tree_point = timer_treepoint(state.timeroutput)
+    pairs = state.scratch.pairs
+    sites = collect(sites)
+    tforeach(eachindex(sites); scheduler) do k
+        site = sites[k]
+        sub_timeroutput = subtimer(state.timeroutput)
+        pair = take!(pairs) # waits if all pairs are in use, see `vumps_scratch`
+        try
+            dst_ACs[site] = _localupdate_vumps_step!(
+                site, mps, state.operator, state.envs, src_ACs[site], src_Cs[site];
+                alg_orth, state.which, alg_eigsolve,
+                timeroutput = sub_timeroutput, it.backend,
+                allocator = pair[1], c_allocator = pair[2],
+                it.parallel, scheduler,
+            )
+        finally
+            put!(pairs, pair)
+        end
+        merge_subtimer!(state.timeroutput, sub_timeroutput; tree_point)
     end
 
     return ACs
@@ -187,48 +234,54 @@ function _localupdate_vumps_step!(
         site, mps, operator, envs, AC₀, C₀;
         alg_orth = Defaults.alg_orth(),
         alg_eigsolve = Defaults.eigsolver, which,
-        timeroutput::TimerOutput = DISABLED_TIMER,
+        timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator(),
-        parallel::Bool = true, scheduler = Defaults.scheduler[],
+        c_allocator = allocator, parallel::Bool = true, scheduler = Defaults.scheduler[],
     )
-    function AC_step(timeroutput)
+    function AC_step(timeroutput, allocator)
         local AC
         @timeit timeroutput "AC_eigsolve" begin
             Hac = AC_hamiltonian(site, mps, operator, mps, envs; backend, allocator)
-            _, AC = fixedpoint(Hac, AC₀, which, alg_eigsolve)
+            _, AC = fixedpoint(Hac, AC₀, which, alg_eigsolve, allocator)
         end
         return AC
     end
-    function C_step(timeroutput)
+    function C_step(timeroutput, allocator)
         local C
         @timeit timeroutput "C_eigsolve" begin
             Hc = C_hamiltonian(site, mps, operator, mps, envs; backend, allocator)
-            _, C = fixedpoint(Hc, C₀, which, alg_eigsolve)
+            _, C = fixedpoint(Hc, C₀, which, alg_eigsolve, allocator)
         end
         return C
     end
 
     if parallel
-        # TimerOutputs are not thread-safe: give each task its own and merge afterwards
-        sub_timeroutputs = [TimerOutput(), TimerOutput()]
+        # the two solves run concurrently, so they cannot share a (non-thread-safe) buffer
+        tree_point = timer_treepoint(timeroutput)
+        sub_timeroutputs = (subtimer(timeroutput), subtimer(timeroutput))
         results = Vector{Any}(undef, 2)
+        # a shared allocator is only safe if it is stateless
+        c_alloc = c_allocator === allocator ? default_allocator(mps, scheduler) : c_allocator
         tforeach(1:2; scheduler) do i
-            results[i] = i == 1 ? AC_step(sub_timeroutputs[1]) : C_step(sub_timeroutputs[2])
+            results[i] = i == 1 ? AC_step(sub_timeroutputs[1], allocator) :
+                C_step(sub_timeroutputs[2], c_alloc)
         end
-        timeroutput.enabled && foreach(sub -> merge!(timeroutput, sub), sub_timeroutputs)
+        foreach(sub -> merge_subtimer!(timeroutput, sub; tree_point), sub_timeroutputs)
         AC, C = results
     else
-        AC = AC_step(timeroutput)
-        C = C_step(timeroutput)
+        AC = AC_step(timeroutput, allocator)
+        C = C_step(timeroutput, c_allocator)
     end
     return regauge!(AC, C; alg = alg_orth)
 end
 
 function gauge_step!(it::IterativeSolver{<:VUMPS}, state, ACs::AbstractVector)
     alg_gauge = adapt_solver(it.alg_gauge; iter = state.iter, g_global = state.ϵ)
+    # the gauge sweep is serial, so it uses the serial slot of the scratch pool
+    allocator = state.scratch.serial
     mps = gaugefix!(
         state.mps, ACs, state.mps.C[end];
-        order = :R, timeroutput = state.timeroutput, alg_gauge...,
+        order = :R, timeroutput = state.timeroutput, it.backend, allocator, alg_gauge...,
     )
     mul!.(mps.AC, mps.AL, mps.C)
     return mps
@@ -240,5 +293,8 @@ end
 
 function envs_step!(it::IterativeSolver{<:VUMPS}, state, mps)
     alg_environments = adapt_solver(it.alg_environments; iter = state.iter, g_global = state.ϵ)
-    return recalculate!(state.envs, mps, state.operator, mps, alg_environments; state.timeroutput)
+    return recalculate!(
+        state.envs, mps, state.operator, mps, alg_environments;
+        state.timeroutput, it.backend
+    )
 end

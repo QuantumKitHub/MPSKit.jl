@@ -60,11 +60,14 @@ $(TYPEDFIELDS)
 Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`approximate`](@ref).
 """
 struct DMRG{A, F, E, G, B} <: Algorithm
-    "tolerance for convergence criterium"
+    "convergence tolerance on the Galerkin error, see [Ground state accuracy](@ref)"
     tol::Float64
 
     "maximal amount of iterations"
     maxiter::Int
+
+    "minimal amount of iterations"
+    miniter::Int
 
     "setting for how much information is displayed"
     verbosity::Int
@@ -85,9 +88,20 @@ struct DMRG{A, F, E, G, B} <: Algorithm
 
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRG(
+            tol, maxiter, miniter, verbosity, alg_eigsolve::A, finalize::F, alg_expand::E,
+            alg_gauge::G, backend::B
+        ) where {A, F, E, G, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, F, E, G, B}(
+            tol, maxiter, miniter, verbosity, alg_eigsolve, finalize, alg_expand, alg_gauge, backend
+        )
+    end
 end
 function DMRG(;
-        tol = Defaults.tol, maxiter = Defaults.maxiter, alg_eigsolve = (;),
+        tol = Defaults.tol, maxiter = Defaults.maxiter, miniter = 1, alg_eigsolve = (;),
         verbosity = Defaults.verbosity, finalize = Defaults._finalize,
         alg_expand = nothing, alg_gauge = nothing, trunc = nothing,
         alg_svd = Defaults.alg_svd(), alg_orth = Defaults.alg_orth(),
@@ -115,7 +129,9 @@ function DMRG(;
     if (!isnothing(alg_expand) || _expands(alg_gauge)) && !_truncates(alg_gauge)
         @warn "DMRG with a bond-expanding `alg_expand` and/or `alg_gauge` but no truncation (`trunc = notrunc()`): the bond dimension will grow unboundedly each sweep."
     end
-    return DMRG(tol, maxiter, verbosity, alg_eigsolve′, finalize, alg_expand, alg_gauge, backend)
+    return DMRG(
+        tol, maxiter, miniter, verbosity, alg_eigsolve′, finalize, alg_expand, alg_gauge, backend
+    )
 end
 
 function local_update!(
@@ -124,21 +140,17 @@ function local_update!(
         ϵ_global, ϵ_trunc, decay_rate,
         iter, timeroutput, allocator
     )
-    ϵ_local = calc_galerkin(site, ψ, O, ψ, envs; alg.backend, allocator)
-
     # 1. expand
-    if !isnothing(alg.alg_expand)
-        @timeit timeroutput "expand" changebond!(
-            site, direction, ψ, O, alg.alg_expand, envs; allocator
-        )
-    end
+    ϵ_local = @timeit timeroutput "expand" galerkin_expand!(
+        site, direction, ψ, O, alg.alg_expand, envs; alg.backend, allocator
+    )
 
     # 2. local update
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; decay_rate, g_local = ϵ_local, g_global = ϵ_global, eps_trunc = ϵ_trunc)
     ac_old = ψ.AC[site]
     λ, AC′, info = @timeit timeroutput "AC_eigsolve" begin
         H_effective = AC_hamiltonian(site, ψ, O, ψ, envs; alg.backend, allocator)
-        fixedpoint(H_effective, ac_old, :SR, alg_eigsolve)
+        fixedpoint(H_effective, ac_old, :SR, alg_eigsolve, allocator)
     end
 
     alg_gauge = _update_alg_gauge(alg.alg_gauge, iter, ϵ_global)
@@ -158,6 +170,31 @@ function local_update!(
 end
 
 """
+    galerkin_expand!(site, direction, ψ, O, alg_expand, envs; backend, allocator) -> ϵ
+
+Return the Galerkin error at `site`, then expand the bond of `site` in `direction` with
+`alg_expand` (if any).
+"""
+function galerkin_expand!(site, direction, ψ, O, alg_expand, envs; backend, allocator)
+    # an expansion leaves the halves at `site` stale, so preparing them only pays off without one
+    prepare = isnothing(alg_expand)
+    ϵ = calc_galerkin(site, ψ, O, ψ, envs; prepare, backend, allocator)
+    isnothing(alg_expand) || changebond!(site, direction, ψ, O, alg_expand, envs; allocator)
+    return ϵ
+end
+# the single-site derivative is the two-site projection that the expansion forms anyway,
+# contracted with the isometry on the other site of the bond
+function galerkin_expand!(site, direction, ψ, O, alg_expand::OptimalExpand, envs; backend, allocator)
+    bond = direction === Val(:right) ? site : site - 1
+    AC2 = AC2_projection(bond, ψ, O, ψ, envs; alg_expand.backend, allocator)
+    AC´ = direction === Val(:right) ? AC2 * adjoint(_transpose_tail(ψ.AR[site + 1])) :
+        _transpose_front(adjoint(ψ.AL[site - 1]) * AC2)
+    ϵ = norm(project_complement!(normalize!(AC´), ψ.AL[site]))
+    expand_from_projection!(site, direction, ψ, AC2, alg_expand)
+    return ϵ
+end
+
+"""
 $(TYPEDEF)
 
 Two-site DMRG algorithm for finding the dominant eigenvector.
@@ -171,11 +208,14 @@ $(TYPEDFIELDS)
 Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`approximate`](@ref).
 """
 struct DMRG2{A, G, F, B} <: Algorithm
-    "tolerance for convergence criterium"
+    "convergence tolerance on the Galerkin error, see [Ground state accuracy](@ref)"
     tol::Float64
 
     "maximal amount of iterations"
     maxiter::Int
+
+    "minimal amount of iterations"
+    miniter::Int
 
     "setting for how much information is displayed"
     verbosity::Int
@@ -191,10 +231,21 @@ struct DMRG2{A, G, F, B} <: Algorithm
 
     "backend for tensor contractions and index manipulations"
     backend::B
+
+    function DMRG2(
+            tol, maxiter, miniter, verbosity, alg_eigsolve::A, alg_gauge::G, finalize::F, backend::B
+        ) where {A, G, F, B}
+        check_miniter(maxiter, miniter)
+        check_tol(tol)
+        return new{A, G, F, B}(
+            tol, maxiter, miniter, verbosity, alg_eigsolve, alg_gauge, finalize, backend
+        )
+    end
 end
 # TODO: find better default truncation
 function DMRG2(;
-        tol = Defaults.tol, maxiter = Defaults.maxiter, verbosity = Defaults.verbosity,
+        tol = Defaults.tol, maxiter = Defaults.maxiter, miniter = 1,
+        verbosity = Defaults.verbosity,
         alg_eigsolve = (;), alg_svd = Defaults.alg_svd(), trunc,
         finalize = Defaults._finalize,
         backend = Defaults.backend()
@@ -205,7 +256,7 @@ function DMRG2(;
         Defaults.alg_eigsolve(; adaptive = true, alg_eigsolve...) : alg_eigsolve
     # two-site DMRG always truncates the enlarged bond back down, so the gauge is a truncated SVD
     alg_gauge = MatrixAlgebraKit.TruncatedAlgorithm(alg_svd, trunc)
-    return DMRG2(tol, maxiter, verbosity, alg_eigsolve′, alg_gauge, finalize, backend)
+    return DMRG2(tol, maxiter, miniter, verbosity, alg_eigsolve′, alg_gauge, finalize, backend)
 end
 
 function local_update!(
@@ -225,14 +276,14 @@ function local_update!(
     # 1. local two-site update
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; decay_rate, g_local = ϵ_local, g_global = ϵ_global, eps_trunc = ϵ_trunc)
     newA2center, info = @timeit timeroutput "AC2_eigsolve" begin
-        _, newA2center, info = fixedpoint(Heff, ac2, :SR, alg_eigsolve)
+        _, newA2center, info = fixedpoint(Heff, ac2, :SR, alg_eigsolve, allocator)
         (newA2center, info)
     end
 
     alg_gauge = _update_alg_gauge(alg.alg_gauge, iter, ϵ_global)
 
     # 2. gauge: truncated SVD split back into single-site tensors and install;
-    #           the discarded weight is the truncation error
+    #           the norm of the discarded singular values is the truncation error
     ψ, ϵ_trunc = @timeit timeroutput "gauge" gauge2!(ψ, pos, direction, O, envs, newA2center, alg_gauge; normalize = true)
 
     # 3. bookkeeping: measured contraction factor per matvec, kept a strict contraction in (0, 1)
@@ -243,20 +294,16 @@ function local_update!(
     return ψ, ϵ_local, ϵ_trunc, decay_rate
 end
 
-# Per-algorithm sweep geometry: single-site DMRG updates all `length(ψ)` sites (endpoints once,
-# interior twice), whereas two-site DMRG2 updates the `length(ψ) - 1` bonds. `_num_updates`
-# gives the number of per-update bookkeeping slots and `_sweep_ranges` the forward/backward
-# index ranges; everything else in the sweep is shared.
-_num_updates(::DMRG, ψ) = length(ψ)
-_num_updates(::DMRG2, ψ) = length(ψ) - 1
+sweep_sites(::DMRG) = 1
+sweep_sites(::DMRG2) = 2
 
-_sweep_ranges(::DMRG, ψ) = (1:(length(ψ) - 1), length(ψ):-1:2)
-_sweep_ranges(::DMRG2, ψ) = (1:(length(ψ) - 1), (length(ψ) - 2):-1:1)
+# single-site slot `pos` holds the backward cut of bond `pos - 1`, which is the last one made there
+bond_truncation_errors(alg, ϵ_truncs) = sweep_sites(alg) == 1 ? ϵ_truncs[2:end] : copy(ϵ_truncs)
 
 inner_alg_gauge(alg::Union{DMRG, DMRG2}) = alg_gauge(alg.alg_gauge)
 
 """
-    find_groundstate!(ψ, H, algorithm, [environments]) -> (ψ, environments, ϵ)
+    find_groundstate!(ψ, H, algorithm, [environments]) -> (ψ, environments, info)
 
 In-place version of [`find_groundstate`](@ref): optimize the finite MPS `ψ` for the
 Hamiltonian `H`, overwriting the input state instead of working on a copy.
@@ -273,84 +320,111 @@ Currently supported for the finite-system algorithms [`DMRG`](@ref) and [`DMRG2`
 
 - `ψ::AbstractFiniteMPS`: converged ground state
 - `environments`: environments corresponding to the converged state
-- `ϵ::Float64`: final convergence error upon terminating the algorithm
+- `info::AlgorithmInfo`: how the algorithm terminated. `info.galerkin` is the Galerkin error (also
+    reachable as [`convergence_measure`](@ref)) and `info.converged` whether it met the
+    stopping test. `info.truncation_errors` holds, per bond, what the last cut there discarded
+    (all zero for a gauge that does not truncate). See [`AlgorithmInfo`](@ref).
 """
 function find_groundstate!(
         ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs = environments(ψ, H, ψ)
     )
     # the sweep is serial, so a single allocator serves all local updates
     allocator = default_allocator(ψ, SerialScheduler())
-    return _find_groundstate_sweep!(ψ, H, alg, envs, allocator)
+
+    name = string(nameof(typeof(alg)))
+    timeroutput = alg.verbosity > 3 ? TimerOutput(name) : NoTimerOutput()
+
+    return find_groundstate_sweep!(ψ, H, alg, envs, allocator, timeroutput)
 end
 
-function _find_groundstate_sweep!(
-        ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs, allocator
-    )
-    name = string(nameof(typeof(alg)))
-    log = IterLog(name)
-    timeroutput = TimerOutput(name)
-    alg.verbosity > 3 || disable_timer!(timeroutput)
+struct DMRGState{S, O, E, R, V, D, T, A}
+    mps::S
+    operator::O
+    envs::E
+    iter::Int
+    ϵ::R
+    local_errors::V
+    truncation_errors::V
+    decay_rates::D
+    timeroutput::T
+    allocator::A
+end
 
+function DMRGState(ψ, H, alg::Union{DMRG, DMRG2}, envs, allocator, timeroutput)
     Tr = real(scalartype(ψ))
-    n = _num_updates(alg, ψ)
-    ϵ_locals = ones(Tr, n)      # local Galerkin errors (drive both the eigensolver tol and the stop test)
-    ϵ_global = maximum(ϵ_locals) # sweep-wide Galerkin error, the convergence measure
-    ϵ_truncs = zeros(Tr, n)     # local truncation error
-    decay_rates = zeros(n)      # local observed decay rate of eigensolver
-    fwd, bwd = _sweep_ranges(alg, ψ)
+    n = num_updates(alg, ψ)
+    local_errors = ones(Tr, n)
+    return DMRGState(
+        ψ, H, envs, 0, maximum(local_errors), local_errors, zeros(Tr, n),
+        zeros(n), timeroutput, allocator,
+    )
+end
 
-    LoggingExtras.withlevel(; alg.verbosity) do
-        @infov 2 loginit!(log, ϵ_global, expectation_value(ψ, H, envs))
-        for iter in 1:(alg.maxiter)
-            @timeit timeroutput "sweep" begin
-                # left-to-right
-                for pos in fwd
-                    ψ, ϵ_locals[pos], ϵ_truncs[pos], decay_rates[pos] =
-                        local_update!(
-                        pos, Val(:right),
-                        ψ, H, alg, envs,
-                        ϵ_global, ϵ_truncs[pos], decay_rates[pos],
-                        iter, timeroutput, allocator
-                    )
-                    ϵ_global = maximum(ϵ_locals)
-                end
+function sweep!(it::IterativeSolver{<:Union{DMRG, DMRG2}}, state::DMRGState, direction, iter)
+    fwd, bwd = sweep_ranges(it.alg, state.mps)
+    sites = direction === Val(:right) ? fwd : bwd
+    ψ, ϵ = state.mps, state.ϵ
+    for pos in sites
+        ψ, state.local_errors[pos], state.truncation_errors[pos], state.decay_rates[pos] =
+            local_update!(
+            pos, direction, ψ, state.operator, it.alg, state.envs,
+            ϵ, state.truncation_errors[pos], state.decay_rates[pos],
+            iter, state.timeroutput, state.allocator,
+        )
+        # The next local solver uses the errors accumulated so far in this sweep.
+        ϵ = maximum(state.local_errors)
+    end
+    return setproperties(state; mps = ψ, ϵ)
+end
 
-                # right-to-left
-                for pos in bwd
-                    ψ, ϵ_locals[pos], ϵ_truncs[pos], decay_rates[pos] =
-                        local_update!(
-                        pos, Val(:left),
-                        ψ, H, alg, envs,
-                        ϵ_global, ϵ_truncs[pos], decay_rates[pos],
-                        iter, timeroutput, allocator
-                    )
-                    ϵ_global = maximum(ϵ_locals)
-                end
-            end
-            ϵ_global = maximum(ϵ_locals)
+function Base.iterate(it::IterativeSolver{<:Union{DMRG, DMRG2}}, state::DMRGState)
+    iter = state.iter + 1
+    timeroutput = state.timeroutput
+    state = @timeit timeroutput "sweep" begin
+        state = sweep!(it, state, Val(:right), iter)
+        sweep!(it, state, Val(:left), iter)
+    end
+    compact_environments!(state.envs)
+    ψ, envs = @timeit timeroutput "finalize" it.finalize(
+        iter, state.mps, state.operator, state.envs
+    )::Tuple{typeof(state.mps), typeof(state.envs)}
+    it.state = setproperties(state; mps = ψ, envs, iter)
+    return (ψ, envs, state.ϵ), it.state
+end
 
-            ψ, envs = @timeit timeroutput "finalize" alg.finalize(
-                iter, ψ, H, envs
-            )::Tuple{typeof(ψ), typeof(envs)}
+# Truncation sets the attainable floor of the Galerkin error.
+sweep_converged(alg, state::DMRGState) =
+    state.ϵ <= max(alg.tol, maximum(state.truncation_errors))
 
-            # Truncation-aware convergence: the Galerkin gradient cannot drop below the level set by
-            # the discarded weight, so a truncating scheme converges once `ϵ_global` reaches the
-            # truncation error rather than the (unreachable) bare `tol`. With no truncation
-            # (`ϵ_truncs .= 0`, e.g. single-site/QR gauge) this reduces to the plain `ϵ_global ≤ tol`.
-            if ϵ_global <= max(alg.tol, maximum(ϵ_truncs))
-                @infov 4 timeroutput
-                @infov 2 logfinish!(log, iter, ϵ_global, expectation_value(ψ, H, envs))
+function find_groundstate_sweep!(
+        ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs, allocator, timeroutput
+    )
+    log = IterLog(alg)
+    it = IterativeSolver(alg, DMRGState(ψ, H, alg, envs, allocator, timeroutput))
+
+    with_verbosity(; alg.verbosity) do
+        @log_initialization loginit!(log, it.ϵ, expectation_value(ψ, H, envs))
+        for (ψ, envs, ϵ) in Iterators.take(it, alg.maxiter)
+            if sweep_converged(alg, it.state) && it.iter >= alg.miniter
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_convergence logfinish!(log, it.iter, ϵ, expectation_value(ψ, H, envs))
                 break
-            end
-            if iter == alg.maxiter
-                @infov 4 timeroutput
-                @warnv 1 logcancel!(log, iter, ϵ_global, expectation_value(ψ, H, envs))
+            elseif it.iter == alg.maxiter
+                @info TimerReport(timeroutput) _group = :mpskit_timing
+                @log_nonconvergence logcancel!(log, it.iter, ϵ, expectation_value(ψ, H, envs))
             else
-                @infov 3 logiter!(log, iter, ϵ_global, expectation_value(ψ, H, envs))
+                @log_iteration logiter!(log, it.iter, ϵ, expectation_value(ψ, H, envs))
             end
         end
     end
-    return ψ, envs, ϵ_global
+
+    state = it.state
+    info = AlgorithmInfo(;
+        converged = sweep_converged(alg, state), galerkin = state.ϵ,
+        truncation_errors = bond_truncation_errors(alg, state.truncation_errors),
+        numiter = state.iter,
+    )
+    return state.mps, state.envs, info
 end
 
 function find_groundstate(ψ, H, alg::Union{DMRG, DMRG2}, envs...; kwargs...)

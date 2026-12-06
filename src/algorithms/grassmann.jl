@@ -11,8 +11,8 @@ The module exports nothing, and all references to it should be qualified, e.g.
 module GrassmannMPS
 
 using ..MPSKit
-using ..MPSKit: AbstractMPSEnvironments, InfiniteEnvironments, MultilineEnvironments,
-    AC_projection, recalculate!, TimerOutput, DISABLED_TIMER, @timeit, default_allocator
+using ..MPSKit: AbstractMPSEnvironments, InfiniteEnvironments, MultilineEnvironments, site_type, width,
+    AC_projection, recalculate!, NoTimerOutput, @timeit, default_allocator
 using TensorOperations: AbstractBackend, DefaultBackend
 using TensorKit
 using OhMyThreads
@@ -79,10 +79,9 @@ matrix.
 function precondition(state, g)
     g′ = similar(g)
     rtolmin = eps(real(scalartype(state)))^(3 / 4)
-    tforeach(eachindex(state); scheduler = MPSKit.Defaults.scheduler[]) do i
+    tforeach(keys(g); scheduler = MPSKit.Defaults.scheduler[]) do i
         rtol = max(rtolmin, norm(g[i]))
-        ρ = rho_inv_regularized(state.C[i]; rtol)
-        g′[i] = rmul(g[i], ρ)
+        g′[i] = rmul_rho_inv_regularized(g[i], state.C[i]; rtol)
         return nothing
     end
     return g′
@@ -116,7 +115,7 @@ end
 function retract(state::MultilineMPS, g, α::Real)
     AL′ = similar(state.AL)
     g′ = similar(g)
-    tforeach(eachindex(state); scheduler = MPSKit.Defaults.scheduler[]) do i
+    tforeach(keys(g); scheduler = MPSKit.Defaults.scheduler[]) do i
         AL′[i], g′[i] = Grassmann.retract(state.AL[i], g[i], α)
         return nothing
     end
@@ -130,12 +129,21 @@ end
 In-place transport of a tangent vector `g` at a point `state`, to a new point `state′`.
 """
 function transport!(h, state, g, α::Real, state′)
-    tforeach(eachindex(state); scheduler = MPSKit.Defaults.scheduler[]) do i
+    tforeach(keys(g); scheduler = MPSKit.Defaults.scheduler[]) do i
         h[i] = Grassmann.transport!(h[i], state.AL[i], g[i], α, state′.AL[i])
         return nothing
     end
     return h
 end
+
+"""
+    fg_scratch(state)
+
+Scratch allocators for [`fg`](@ref) that persist across its calls, one for every site that `fg`
+handles concurrently, such that each buffer is sized by the first call and reused afterwards.
+"""
+fg_scratch(state::FiniteMPS) = [default_allocator(state, SerialScheduler())]
+fg_scratch(state) = [default_allocator(state, SerialScheduler()) for _ in 1:length(state.AL)]
 
 """
     fg(state, operator, envs = environments(state, operator, state); kwargs...)
@@ -149,15 +157,16 @@ that the allocator it selects is inferable.
 function fg(
         state::FiniteMPS, operator::Union{O, LazySum{O}},
         envs::AbstractMPSEnvironments = environments(state, operator, state);
-        timeroutput::TimerOutput = DISABLED_TIMER,
+        timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         # accepted for interface uniformity, but unused: this gradient is serial regardless
         scheduler::Scheduler = SerialScheduler(),
+        scratch = nothing,
     ) where {O <: FiniteMPOHamiltonian}
     f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
     # the sweep is serial, so a single allocator serves all sites
-    allocator = default_allocator(state, SerialScheduler())
+    allocator = isnothing(scratch) ? default_allocator(state, SerialScheduler()) : first(scratch)
     gs = @timeit timeroutput "gradient" map(1:length(state)) do i
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = Grassmann.project(AC′, state.AL[i])
@@ -168,18 +177,20 @@ end
 function fg(
         state::InfiniteMPS, operator::Union{O, LazySum{O}},
         envs::AbstractMPSEnvironments = environments(state, operator, state);
-        timeroutput::TimerOutput = DISABLED_TIMER,
+        timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     ) where {O <: InfiniteMPOHamiltonian}
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
     f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
     A = Core.Compiler.return_type(Grassmann.project, Tuple{eltype(state), eltype(state)})
     gs = Vector{A}(undef, length(state))
-    allocator = default_allocator(state, scheduler)
+    shared = default_allocator(state, scheduler)
     @timeit timeroutput "gradient" tforeach(1:length(state); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[i]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = Grassmann.project(AC′, state.AL[i])
         gs[i] = rmul(g, state.C[i]')
@@ -190,18 +201,20 @@ end
 function fg(
         state::InfiniteMPS, operator::Union{O, LazySum{O}},
         envs::AbstractMPSEnvironments = environments(state, operator, state);
-        timeroutput::TimerOutput = DISABLED_TIMER,
+        timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     ) where {O <: InfiniteMPO}
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
-    f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
+    f = @timeit timeroutput "expval" leading_eigenvalue(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
     A = Core.Compiler.return_type(Grassmann.project, Tuple{eltype(state), eltype(state)})
     gs = Vector{A}(undef, length(state))
-    allocator = default_allocator(state, scheduler)
+    shared = default_allocator(state, scheduler)
     @timeit timeroutput "gradient" tforeach(eachindex(state); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[i]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = rmul!(Grassmann.project(AC′, state.AL[i]), -inv(f))
         gs[i] = rmul(g, state.C[i]')
@@ -212,19 +225,21 @@ end
 function fg(
         state::MultilineMPS, operator::MultilineMPO,
         envs::MultilineEnvironments = environments(state, operator, state);
-        timeroutput::TimerOutput = DISABLED_TIMER,
+        timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
+        scratch = nothing,
     )
-    @assert length(state) == 1 "not implemented"
-    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput)
-    f = @timeit timeroutput "expval" expectation_value(state, operator, envs)
+    @assert size(state, 1) == 1 "not implemented"
+    @timeit timeroutput "envs (parallel)" recalculate!(envs, state, operator, state; timeroutput, backend)
+    f = @timeit timeroutput "expval" leading_eigenvalue(state, operator, envs)
     isapprox(imag(f), 0; atol = eps(abs(f))^(3 / 4)) || @warn "MPO might not be Hermitian: $f"
 
-    A = Core.Compiler.return_type(Grassmann.project, Tuple{eltype(state), eltype(state)})
-    gs = Matrix{A}(undef, size(state))
-    allocator = default_allocator(state, scheduler)
-    @timeit timeroutput "gradient" tforeach(eachindex(state); scheduler) do i
+    A = Core.Compiler.return_type(Grassmann.project, Tuple{site_type(state), site_type(state)})
+    gs = Matrix{A}(undef, length(state), width(state))
+    shared = default_allocator(state, scheduler)
+    @timeit timeroutput "gradient" tforeach(CartesianIndices(gs); scheduler) do i
+        allocator = isnothing(scratch) ? shared : scratch[LinearIndices(gs)[i]]
         AC′ = AC_projection(i, state, operator, state, envs; backend, allocator)
         g = rmul!(Grassmann.project(AC′, state.AL[i]), -inv(f))
         gs[i] = rmul(g, state.C[i]')
@@ -234,15 +249,22 @@ function fg(
 end
 
 """
-    rho_inv_regularized(C; rtol = eps(real(scalartype(C)))^(3 / 4))
+    rmul_rho_inv_regularized(Δ, C; rtol = eps(real(scalartype(C)))^(3 / 4))
 
-Compute the (regularized) inverse of the MPS fixed point `ρ = C * C'`.
-Here we use the Tikhonov regularization, i.e. `inv(ρ) = inv(C * C' + δ²1)`,
+Right-multiply the tangent vector `Δ` with the (regularized) inverse of the MPS fixed point
+`ρ = C * C'`. Here we use the Tikhonov regularization, i.e. `inv(ρ) = inv(C * C' + δ²1)`,
 where the regularization parameter is `δ = rtol * norm(C)`.
+
+The inverse is applied in factored form, `((Δ.Z * U) * inv(S² + δ²)) * U'`, rather than formed
+explicitly: its condition number can reach `1 / rtol²`, and once that exceeds `1 / eps` the
+explicit matrix `U * inv(S² + δ²) * U'` is no longer numerically positive definite, such that
+the preconditioned gradient need not be a descent direction.
 """
-function rho_inv_regularized(C; rtol = eps(real(scalartype(C)))^(3 / 4))
+function rmul_rho_inv_regularized(Δ::GrassmannTangent, C; rtol = eps(real(scalartype(C)))^(3 / 4))
     U, S, _ = svd_compact(C)
-    return U * pinv_tikhonov!!(S; rtol) * U'
+    # the diagonal scaling has to happen before mixing back with U' to preserve definiteness
+    Z′ = (Δ.Z * U) * pinv_tikhonov!!(S; rtol)
+    return GrassmannTangent(Δ.W, Z′ * U')
 end
 
 function pinv_tikhonov!!(S::DiagonalTensorMap{<:Real}; rtol = zero(scalartype(S)))

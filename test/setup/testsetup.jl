@@ -21,9 +21,13 @@ export f_plus_f_min, f_min_f_plus, f_num, f_hopping
 export force_planar
 export symm_mul_mpo
 export transverse_field_ising, heisenberg_XXX, bilinear_biquadratic_model, XY_model, kitaev_model
+export long_range_ising, long_range_ising_infinite, three_site_ising, long_range_heisenberg
 export classical_ising_tensors, classical_ising, sixvertex
 export bad_initial_state
 export SCHEDULERS, with_scheduler
+export PSPACES_TRIPLE, VSPACES_TRIPLE
+export MPS_TEST_SPACES
+export perm_mpo, product_mps
 
 # using TensorOperations
 
@@ -44,6 +48,18 @@ function with_scheduler(f, scheduler)
         MPSKit.Defaults.scheduler[] = old
     end
 end
+
+# Representative sector-type triple (no symmetry / abelian / non-abelian) shared by tests
+# that sweep over sector types, so the (large) generic testset body they wrap is only
+# compiled once per sectortype across the whole suite instead of once per call site.
+const PSPACES_TRIPLE = (ℙ^4, Rep[U₁](0 => 2), Rep[SU₂](1 => 1))
+const VSPACES_TRIPLE = (ℙ^10, Rep[U₁]((0 => 20)), Rep[SU₂](1 // 2 => 10, 3 // 2 => 5, 5 // 2 => 1))
+
+# (virtual space, physical space, scalar type) pairs shared by the MPS-state tests.
+const MPS_TEST_SPACES = (
+    (ℙ^10, ℙ^2, ComplexF64),
+    (Rep[U₁](1 => 3), Rep[U₁](0 => 1), ComplexF64),
+)
 
 force_planar(x::Number) = x
 
@@ -190,6 +206,38 @@ function kitaev_model(
     end
 end
 
+function long_range_ising(
+        T::Type{<:Number} = Float64, sym::Type{<:Sector} = Trivial; g = 4.0, L = 4
+    )
+    X = S_x(T, sym; spin = 1 // 2) * 2
+    ZZ = S_z_S_z(T, sym; spin = 1 // 2) * 4
+    lattice = fill(space(X, 1), L)
+    return FiniteMPOHamiltonian(lattice, ((i,) => -g * X for i in 1:L)..., (1, L) => -ZZ)
+end
+function long_range_ising_infinite(
+        T::Type{<:Number} = Float64, sym::Type{<:Sector} = Trivial; g = 4.0, L = 3
+    )
+    X = S_x(T, sym; spin = 1 // 2) * 2
+    ZZ = S_z_S_z(T, sym; spin = 1 // 2) * 4
+    lattice = PeriodicArray(fill(space(X, 1), L))
+    return InfiniteMPOHamiltonian(lattice, ((i,) => -g * X for i in 1:L)..., (1, L) => -ZZ)
+end
+
+# three-site terms give non-trivial A·A, C·A and A·B channels in the two-site derivatives
+function three_site_ising(T::Type{<:Number} = ComplexF64; g = 2.0, L = 6)
+    X = S_x(T, Trivial; spin = 1 // 2)
+    return transverse_field_ising(T; g, L) + FiniteMPOHamiltonian(
+        fill(space(X, 1), L), (1, 2, 5) => X ⊗ X ⊗ X, (2, 3, 6) => X ⊗ X ⊗ X, (1, 4) => X ⊗ X, (3, 6) => X ⊗ X
+    )
+end
+
+# a Heisenberg chain with longer-range exchanges, which give the SU(2) MPO non-trivial continuing channels
+function long_range_heisenberg(T::Type{<:Number} = ComplexF64, sym::Type{<:Sector} = SU2Irrep; L = 6)
+    H = heisenberg_XXX(T, sym; spin = 1 // 2, L)
+    h = S_exchange(T, sym; spin = 1 // 2)
+    return H + FiniteMPOHamiltonian(fill(space(h, 1), L), (1, 3) => h, (2, 5) => h)
+end
+
 function ising_bond_tensor(β)
     J = 1.0
     K = β * J
@@ -259,7 +307,7 @@ function sixvertex(; a = 1.0, b = 1.0, c = 1.0)
         0 b c 0
         0 0 0 a
     ]
-    return InfiniteMPO([permute(TensorMap(d, ℂ^2 ⊗ ℂ^2, ℂ^2 ⊗ ℂ^2), ((1, 2), (4, 3)))])
+    return InfiniteMPO([TensorMap(d, ℂ^2 ⊗ ℂ^2, ℂ^2 ⊗ ℂ^2)])
 end
 
 # Functions for testing DMRG3S
@@ -289,6 +337,25 @@ function bad_initial_state(H, L; T = ComplexF64, n_states = 20, n_fixed = 3)
 
         return normalize!(FiniteMPS(T, fill(physd, L), Vs))
     end
+end
+
+# functions for multiline tests
+# bond-dim-1 permutation MPO with O|p⟩ = |π[p]⟩
+function perm_mpo(perm)
+    d = length(perm)
+    P, V = ℂ^d, ℂ^1
+    t = zeros(ComplexF64, 1, d, d, 1)
+    for pin in 1:d
+        t[1, perm[pin], pin, 1] = 1.0
+    end
+    return InfiniteMPO([TensorMap(t, V ⊗ P ← P ⊗ V)])
+end
+function product_mps(k)
+    d = 3
+    P, V = ℂ^d, ℂ^1
+    a = zeros(ComplexF64, 1, d, 1)
+    a[1, k, 1] = 1.0
+    return InfiniteMPS([TensorMap(a, V ⊗ P ← V)])
 end
 
 end

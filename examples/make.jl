@@ -18,6 +18,8 @@ include(joinpath(@__DIR__, "figure_externalization.jl"))
 # ---------------------------------------------------------------------------------------- #
 
 const CACHEFILE = joinpath(@__DIR__, "Cache.toml")
+const MODELSFILE = joinpath(@__DIR__, "..", "docs", "src", "assets", "models.jl")
+const MODEL_INCLUDE = "include(joinpath(@__DIR__, \"..\", \"..\", \"..\", \"docs\", \"src\", \"assets\", \"models.jl\")) #hide"
 
 getcache() = isfile(CACHEFILE) ? TOML.parsefile(CACHEFILE) : Dict{String, Any}()
 
@@ -43,9 +45,22 @@ end
 function checksum(root, name)
     example_path = joinpath(@__DIR__, root, name, "main.jl")
     @assert isfile(example_path)
-    return open(example_path, "r") do io
-        return bytes2hex(sha256(io))
+    inputs = (
+        example_path, MODELSFILE, @__FILE__, joinpath(@__DIR__, "Project.toml"),
+        joinpath(@__DIR__, "..", "Project.toml"),
+    )
+    return bytes2hex(sha256(mapreduce(read, vcat, inputs)))
+end
+
+# Inline the shared constructors so exported notebooks run without repository-relative paths.
+# Hide their implementation in the rendered page; the source is available as a docs asset.
+function inline_models(str; hide = false)
+    contains(str, MODEL_INCLUDE) || return str
+    source = replace(read(MODELSFILE, String), r"(?m)^(\h*)#" => s"\1##")
+    if hide
+        source = join((line * " #hide" for line in split(source, '\n')), '\n')
     end
+    return replace(str, MODEL_INCLUDE => source)
 end
 
 # ---------------------------------------------------------------------------------------- #
@@ -65,16 +80,92 @@ function attach_notebook_badge(root, name, str)
     return join(map(markdown_only, (mybinder, nbviewer, download)), "\n") * "\n\n" * str
 end
 
+# Log messages captured from an executed example carry the absolute source location of
+# whatever emitted them, e.g.
+#
+#     └ @ MPSKit /home/someone/checkout/src/algorithms/groundstate/vumps.jl:87
+#     └ @ OptimKit /home/someone/.julia/packages/OptimKit/K7Ujj/src/cg.jl:188
+#
+# Both depend on who ran the pipeline — the checkout path for a dev'ed package, and the
+# depot slug for an installed one — so committing them makes the rendered pages differ
+# per machine. The module name is already printed, so keep only the in-package path.
+normalize_log_locations(content::AbstractString) =
+    replace(content, r"(@ [A-Za-z_][A-Za-z0-9_]* )\S*?/(src/\S*\.jl:\d+)" => s"\1\2")
+
+# A `using` block emits precompilation progress whenever the pipeline happens to run
+# against a cold depot, e.g.
+#
+#     Precompiling packages...
+#       14306.2 ms  ✓ MPSKitModels
+#       1 dependency successfully precompiled in 16 seconds. 74 already precompiled.
+#
+# That says nothing about the example and its timings differ per machine, so drop any
+# captured-output block whose every line is precompilation progress. Blocks that mix
+# precompilation with real output are left alone.
+function strip_precompilation_output(content::AbstractString)
+    is_precompilation_line(line) = !isnothing(
+        match(
+            r"""^\s*(?:
+                Precompiling\ .*                                  # the header
+              | [\d.]+\s*ms\s*[✓✗].*                              # per-package timings
+              | \d+\ dependenc(?:y|ies)\ successfully\ precompiled.*
+              | \d+\ already\ precompiled\..*
+            )?\s*$"""x, line
+        )
+    )
+
+    lines = collect(eachsplit(content, '\n'))
+    kept = similar(lines, 0)
+    i = firstindex(lines)
+    while i <= lastindex(lines)
+        # Walk fenced blocks as blocks. Both ````julia (code) and bare ```` (captured
+        # output) open one and a bare ```` closes it, so a closing fence must never be
+        # mistaken for the start of the next block.
+        if startswith(lines[i], "````")
+            close = findnext(l -> rstrip(l) == "````", lines, i + 1)
+            if !isnothing(close)
+                body = @view lines[(i + 1):(close - 1)]
+                if rstrip(lines[i]) == "````" &&
+                        any(contains("Precompiling"), body) &&
+                        all(is_precompilation_line, body)
+                    # drop the block, and the blank line that followed it
+                    i = close + 1
+                    i <= lastindex(lines) && isempty(rstrip(lines[i])) && (i += 1)
+                    continue
+                end
+                append!(kept, @view lines[i:close])
+                i = close + 1
+                continue
+            end
+        end
+        push!(kept, lines[i])
+        i += 1
+    end
+    return join(kept, '\n')
+end
+
+# All examples run in this one process, and Makie keeps the theme as global state,
+# so an example that styles its plots would otherwise restyle every later example.
+const MAKIE_PKGID = Base.PkgId(Base.UUID("ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"), "Makie")
+function reset_plot_defaults()
+    makie = get(Base.loaded_modules, MAKIE_PKGID, nothing)
+    isnothing(makie) || Base.invokelatest(makie.set_theme!)
+    return nothing
+end
+
 function build_example(root, name)
     source_dir = joinpath(@__DIR__, "..", "examples", root, name)
     source_file = joinpath(source_dir, "main.jl")
     target_dir = joinpath(@__DIR__, "..", "docs", "src", "examples", root, name)
 
     return if !iscached(root, name)
+        reset_plot_defaults()
         Literate.markdown(
             source_file, target_dir; execute = true, name = "index",
-            preprocess = attach_notebook_badge(root, name),
-            postprocess = content -> externalize_figures(content, target_dir),
+            preprocess = str -> attach_notebook_badge(root, name, inline_models(str; hide = true)),
+            postprocess = content -> strip_precompilation_output(
+                normalize_log_locations(externalize_figures(content, target_dir))
+            ),
             mdstrings = true,
             nbviewer_root_url = "https://nbviewer.jupyter.org/github/QuantumKitHub/MPSKit.jl/blob/gh-pages/dev",
             binder_root_url = "https://mybinder.org/v2/gh/QuantumKitHub/MPSKit.jl/gh-pages?filepath=dev",
@@ -83,7 +174,7 @@ function build_example(root, name)
         )
         Literate.notebook(
             source_file, target_dir; execute = false, name = "main",
-            preprocess = str -> replace(str, r"(?<!`)``(?!`)" => "\$"),
+            preprocess = str -> replace(inline_models(str), r"(?<!`)``(?!`)" => "\$"),
             mdstrings = true, credits = false
         )
 
@@ -103,5 +194,9 @@ end
 # Scripts
 # ---------------------------------------------------------------------------------------- #
 
-build("classic2d")
-build("quantum1d")
+# build every topic group: each subdirectory of examples/ is one group
+for group in readdir(@__DIR__)
+    startswith(group, '.') && continue
+    isdir(joinpath(@__DIR__, group)) || continue
+    build(group)
+end

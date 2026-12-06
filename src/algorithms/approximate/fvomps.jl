@@ -1,72 +1,80 @@
-function approximate!(ψ::AbstractFiniteMPS, Oϕ, alg::DMRG2, envs = environments(ψ, _environment_args(Oϕ)...))
-    allocator = default_allocator(ψ, SerialScheduler())
-    ϵ::Float64 = 2 * alg.tol
-    log = IterLog("DMRG2")
-
-    LoggingExtras.withlevel(; alg.verbosity) do
-        @infov 2 loginit!(log, ϵ)
-        for iter in 1:(alg.maxiter)
-            ϵ = 0.0
-            for pos in [1:(length(ψ) - 1); (length(ψ) - 2):-1:1]
-                AC2′ = AC2_projection(pos, ψ, Oϕ, envs; alg.backend, allocator)
-                al, c, ar, = svd_trunc!(AC2′, inner_alg_gauge(alg))
-
-                AC2 = ψ.AC[pos] * _transpose_tail(ψ.AR[pos + 1])
-                ϵ = max(ϵ, norm(al * c * ar - AC2) / norm(AC2))
-
-                ψ.AC[pos] = (al, complex(c))
-                ψ.AC[pos + 1] = (complex(c), _transpose_front(ar))
-            end
-
-            # finalize
-            ψ, envs = alg.finalize(iter, ψ, Oϕ, envs)::Tuple{typeof(ψ), typeof(envs)}
-
-            if ϵ < alg.tol
-                @infov 2 logfinish!(log, iter, ϵ)
-                break
-            end
-            if iter == alg.maxiter
-                @warnv 1 logcancel!(log, iter, ϵ)
-            else
-                @infov 3 logiter!(log, iter, ϵ)
-            end
-        end
-    end
-
-    return ψ, envs, ϵ
+# Internal state of the finite DMRG/DMRG2 approximation, where `ϵ` is the largest relative
+# local change of the last sweep
+struct ApproximateState{S, O, E, A}
+    mps::S
+    operator::O
+    envs::E
+    iter::Int
+    ϵ::Float64
+    allocator::A
 end
 
-function approximate!(ψ::AbstractFiniteMPS, Oϕ, alg::DMRG, envs = environments(ψ, _environment_args(Oϕ)...))
+function approximate!(
+        ψ::AbstractFiniteMPS, Oϕ, alg::Union{DMRG, DMRG2},
+        envs = environments(ψ, _environment_args(Oϕ)...)
+    )
     allocator = default_allocator(ψ, SerialScheduler())
-    ϵ::Float64 = 2 * alg.tol
-    log = IterLog("DMRG")
+    log = IterLog(alg)
+    it = IterativeSolver(alg, ApproximateState(ψ, Oϕ, envs, 0, 2 * alg.tol, allocator))
 
-    LoggingExtras.withlevel(; alg.verbosity) do
-        @infov 2 loginit!(log, ϵ)
-        for iter in 1:(alg.maxiter)
-            ϵ = 0.0
-            for pos in [1:(length(ψ) - 1); length(ψ):-1:2]
-                AC′ = AC_projection(pos, ψ, Oϕ, envs; alg.backend, allocator)
-                AC = ψ.AC[pos]
-                ϵ = max(ϵ, norm(AC′ - AC) / norm(AC′))
-
-                ψ.AC[pos] = AC′
-            end
-
-            # finalize
-            ψ, envs = alg.finalize(iter, ψ, Oϕ, envs)::Tuple{typeof(ψ), typeof(envs)}
-
-            if ϵ < alg.tol
-                @infov 2 logfinish!(log, iter, ϵ)
+    with_verbosity(; alg.verbosity) do
+        @log_initialization loginit!(log, it.ϵ)
+        for (_, _, ϵ) in Iterators.take(it, alg.maxiter)
+            if ϵ <= alg.tol && it.iter >= alg.miniter
+                @log_convergence logfinish!(log, it.iter, ϵ)
                 break
-            end
-            if iter == alg.maxiter
-                @warnv 1 logcancel!(log, iter, ϵ)
+            elseif it.iter == alg.maxiter
+                @log_nonconvergence logcancel!(log, it.iter, ϵ)
             else
-                @infov 3 logiter!(log, iter, ϵ)
+                @log_iteration logiter!(log, it.iter, ϵ)
             end
         end
     end
 
-    return ψ, envs, ϵ
+    state = it.state
+    info = AlgorithmInfo(; converged = state.ϵ <= alg.tol, localchange = state.ϵ, numiter = state.iter)
+    return state.mps, state.envs, info
+end
+
+function Base.iterate(it::IterativeSolver{<:Union{DMRG, DMRG2}}, state::ApproximateState)
+    iter = state.iter + 1
+    state = setproperties(state; ϵ = 0.0)
+    state = sweep!(it, state, Val(:right), iter)
+    state = sweep!(it, state, Val(:left), iter)
+    ψ, envs = it.finalize(
+        iter, state.mps, state.operator, state.envs
+    )::Tuple{typeof(state.mps), typeof(state.envs)}
+    it.state = setproperties(state; mps = ψ, envs, iter)
+    return (ψ, envs, state.ϵ), it.state
+end
+
+function sweep!(it::IterativeSolver{<:DMRG2}, state::ApproximateState, direction, iter)
+    fwd, bwd = sweep_ranges(it.alg, state.mps)
+    sites = direction === Val(:right) ? fwd : bwd
+    ψ, Oϕ, envs, ϵ = state.mps, state.operator, state.envs, state.ϵ
+    for pos in sites
+        AC2′ = AC2_projection(pos, ψ, Oϕ, envs; it.alg.backend, state.allocator)
+        al, c, ar, = svd_trunc!(AC2′, inner_alg_gauge(it.alg))
+
+        AC2 = ψ.AC[pos] * _transpose_tail(ψ.AR[pos + 1])
+        ϵ = max(ϵ, norm(al * c * ar - AC2) / norm(AC2))
+
+        ψ.AC[pos] = (al, complex(c))
+        ψ.AC[pos + 1] = (complex(c), _transpose_front(ar))
+    end
+    return setproperties(state; mps = ψ, ϵ)
+end
+
+function sweep!(it::IterativeSolver{<:DMRG}, state::ApproximateState, direction, iter)
+    fwd, bwd = sweep_ranges(it.alg, state.mps)
+    sites = direction === Val(:right) ? fwd : bwd
+    ψ, Oϕ, envs, ϵ = state.mps, state.operator, state.envs, state.ϵ
+    for pos in sites
+        AC′ = AC_projection(pos, ψ, Oϕ, envs; it.alg.backend, state.allocator)
+        AC = ψ.AC[pos]
+        ϵ = max(ϵ, norm(AC′ - AC) / norm(AC′))
+
+        ψ.AC[pos] = AC′
+    end
+    return setproperties(state; mps = ψ, ϵ)
 end

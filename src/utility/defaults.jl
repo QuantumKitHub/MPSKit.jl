@@ -5,7 +5,7 @@ Some default values and settings for MPSKit.
 """
 module Defaults
 
-import KrylovKit: GMRES, Arnoldi, Lanczos
+import KrylovKit: GMRES, CG, Arnoldi, Lanczos
 using OhMyThreads
 using ..MPSKit: DynamicTol, AdaptiveKrylov
 using Preferences: @load_preference, @set_preferences!
@@ -73,6 +73,17 @@ function alg_eigsolve(;
     alg = ishermitian ? Lanczos(; tol, maxiter, eager, krylovdim, verbosity) :
         Arnoldi(; tol, maxiter, eager, krylovdim, verbosity)
     return dynamic_tols ? DynamicTol(alg, tol_min, tol_max, tol_factor) : alg
+end
+
+function alg_linsolve(;
+        isposdef = false, tol = tol, maxiter = maxiter,
+        krylovdim = krylovdim, verbosity = 0, dynamic_tols = dynamic_tols,
+        tol_min = tol_min, tol_max = tol_max, tol_factor = eigs_tolfactor, truncation_factor = 1.0e-1
+    )
+    # KrylovKit has no `linsolve` for `MINRES`, so the hermitian-indefinite case also uses GMRES
+    base = isposdef ? CG(; tol, maxiter, verbosity) :
+        GMRES(; tol, maxiter, krylovdim, verbosity)
+    return dynamic_tols ? DynamicTol(base, tol_min, tol_max, tol_factor, truncation_factor) : base
 end
 
 function alg_environments(;
@@ -148,6 +159,41 @@ function set_buffering!(b::Bool)
     @set_preferences!("buffering" => b)
     @info "Buffering set to $b; restart Julia for this to take effect."
     return b
+end
+
+"""
+    envdir() -> String
+
+The directory in which [`MPSKit.DiskStorage`](@ref) creates its memory-mapped scratch files by
+default.
+
+This is taken from the environment variable `MPSKIT_ENV_DIR` if it is set, from the `"envdir"`
+preference otherwise - see [`set_envdir!`](@ref) - and falls back on `tempdir()`.
+
+!!! warning
+    Disk-backed environments only relieve memory if this directory is on an actual disk, preferably
+    a node-local one on clusters. In particular, `/tmp` is a memory-backed `tmpfs` on some systems,
+    in which case the scratch files take up just as much memory as regular environments would.
+"""
+function envdir()
+    dir = get(ENV, "MPSKIT_ENV_DIR", "")
+    isempty(dir) || return dir
+    dir = @load_preference("envdir", "")::String
+    return isempty(dir) ? tempdir() : dir
+end
+
+"""
+    set_envdir!(dir::AbstractString)
+
+Set the default directory for memory-mapped environment scratch files, see [`envdir`](@ref).
+An empty string restores the default, `tempdir()`.
+
+This setting is stored in a `LocalPreferences.toml` file next to the active `Project.toml`, and
+takes effect immediately. The environment variable `MPSKIT_ENV_DIR` takes precedence over it.
+"""
+function set_envdir!(dir::AbstractString)
+    @set_preferences!("envdir" => String(dir))
+    return dir
 end
 
 end

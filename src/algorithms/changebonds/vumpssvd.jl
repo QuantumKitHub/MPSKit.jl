@@ -32,7 +32,7 @@ Used as the `algorithm` argument of [`changebonds`](@ref).
 end
 
 function changebonds_1(
-        state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state)
+        state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state; alg.backend)
     ) # would be more efficient if we also repeated envs
     # the unitcell==1 case is unique, because there you have a sef-consistency condition
 
@@ -55,19 +55,19 @@ function changebonds_1(
         [nstate.AL[1]], nstate.C[1]; alg.alg_gauge.tol, alg.alg_gauge.maxiter
     )
 
-    return collapsed, environments(collapsed, H, collapsed)
+    return collapsed, environments(collapsed, H, collapsed; alg.backend)
 end
 
-function changebonds_n(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state))
+function changebonds_n(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state; alg.backend))
     allocator = default_allocator(state, SerialScheduler())
     for loc in 1:length(state)
         @plansor AC2[-1 -2; -3 -4] := state.AC[loc][-1 -2; 1] * state.AR[loc + 1][1 -4; -3]
 
         Hac2 = AC2_hamiltonian(loc, state, H, state, envs; alg.backend, allocator)
-        _, nAC2 = fixedpoint(Hac2, AC2, :SR, alg.alg_eigsolve)
+        _, nAC2 = fixedpoint(Hac2, AC2, :SR, alg.alg_eigsolve, allocator)
 
         Hc = C_hamiltonian(loc + 1, state, H, state, envs; alg.backend, allocator)
-        _, nC2 = fixedpoint(Hc, state.C[loc + 1], :SR, alg.alg_eigsolve)
+        _, nC2 = fixedpoint(Hc, state.C[loc + 1], :SR, alg.alg_eigsolve, allocator)
 
         #svd ac2, get new AL1 and S,V ---> AC
         AL1, S, V = svd_trunc!(nAC2; trunc = alg.trunc, alg = alg.alg_svd)
@@ -85,12 +85,12 @@ function changebonds_n(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environme
         copied[loc] = AL1
         copied[loc + 1] = AL2
         state = InfiniteMPS(copied; alg.alg_gauge.tol, alg.alg_gauge.maxiter)
-        envs = environments(state, H, state)
+        envs = environments(state, H, state; alg.backend)
     end
     return state, envs
 end
 
-function changebonds(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state))
+function changebonds(state::InfiniteMPS, H, alg::VUMPSSvdCut, envs = environments(state, H, state; alg.backend))
     return length(state) == 1 ? changebonds_1(state, H, alg, envs) :
         changebonds_n(state, H, alg, envs)
 end

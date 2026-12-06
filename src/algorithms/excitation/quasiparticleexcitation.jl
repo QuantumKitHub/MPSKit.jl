@@ -38,6 +38,8 @@ struct QuasiparticleAnsatz{A, E, B} <: Algorithm
     "backend for tensor contractions and index manipulations"
     backend::B
 end
+QuasiparticleAnsatz(alg, alg_environments) =
+    QuasiparticleAnsatz(alg, alg_environments, Defaults.backend())
 function QuasiparticleAnsatz(;
         alg_environments = Defaults.alg_environments(; dynamic_tols = false),
         backend = Defaults.backend(),
@@ -55,7 +57,7 @@ function excitations(H, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP, lenvs, renv
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
     H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E)
     Es, ϕs, convhist = eigsolve(ϕ₀, num, :SR, alg.alg) do ϕ
-        return H_eff(ϕ, alg.alg_environments)
+        return H_eff(ϕ, alg.alg_environments; alg.backend)
     end
     convhist.converged < num &&
         @warn "excitation failed to converge: normres = $(convhist.normres)"
@@ -161,7 +163,7 @@ function excitations(
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
     H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E)
     Es, ϕs, convhist = eigsolve(ϕ₀, num, :SR, alg.alg) do ϕ
-        return H_eff(ϕ, alg.alg_environments)
+        return H_eff(ϕ, alg.alg_environments; alg.backend)
     end
 
     convhist.converged < num &&
@@ -295,48 +297,154 @@ end
 #                                H_eff                                         #
 ################################################################################
 
-struct EffectiveExcitationHamiltonian{TO, TGL, TGR, E, B}
+"""
+    ExcitationScratch
+
+Memory that an [`EffectiveExcitationHamiltonian`](@ref) keeps between its applications, which
+are the matrix-vector products of the excitation eigensolver: the scratch allocators of the two
+environment halves and of the local applications (one per site, as the sites are handled
+concurrently), and the right quasiparticle environments of the previous application, which are
+refreshed rather than allocated anew. The allocators are created on first use, from
+the ground state they will serve.
+"""
+mutable struct ExcitationScratch
+    halves::Any
+    sites::Any
+    envs::Any
+    key::Any # the ground states and auxiliary space the cached environments belong to
+end
+ExcitationScratch() = ExcitationScratch(nothing, nothing, nothing, nothing)
+
+function excitation_scratch!(s::ExcitationScratch, ϕ::QP)
+    if isnothing(s.halves) || length(s.sites) != length(ϕ)
+        gs = ϕ.left_gs
+        s.halves = (default_allocator(gs, SerialScheduler()), default_allocator(gs, SerialScheduler()))
+        s.sites = [default_allocator(gs, SerialScheduler()) for _ in 1:length(ϕ)]
+    end
+    return s
+end
+
+# the previous environments are only reused for an excitation of the same structure
+function cached_excitation_envs(s::ExcitationScratch, ϕ::QP)
+    key = (ϕ.left_gs, ϕ.right_gs, auxiliaryspace(ϕ))
+    isnothing(s.key) && return nothing
+    (s.key[1] === key[1] && s.key[2] === key[2] && s.key[3] == key[3]) || return nothing
+    return s.envs
+end
+function cache_excitation_envs!(s::ExcitationScratch, ϕ::QP, envs)
+    s.key = (ϕ.left_gs, ϕ.right_gs, auxiliaryspace(ϕ))
+    s.envs = envs
+    return s
+end
+
+struct EffectiveExcitationHamiltonian{TO, TGL, TGR, E}
     operator::TO
     lenvs::TGL
     renvs::TGR
     energy::E
-    backend::B
+    scratch::ExcitationScratch
 end
-function EffectiveExcitationHamiltonian(
-        operator, lenvs, renvs, energy;
-        backend = Defaults.backend()
-    )
-    return EffectiveExcitationHamiltonian(
-        operator, lenvs, renvs, energy, backend
-    )
-end
+EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy) =
+    EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy, ExcitationScratch())
 # to allow Multiline checks
 Base.length(H::EffectiveExcitationHamiltonian) = length(H.operator)
 
-function (H::EffectiveExcitationHamiltonian)(ϕ::QP, alg_environments = DefaultAlgorithm())
-    qp_envs = environments(ϕ, H.operator, ϕ, alg_environments; lenvs = H.lenvs, renvs = H.renvs,
-        backend = H.backend
+
+
+function (H::EffectiveExcitationHamiltonian)(
+        ϕ::QP, alg_environments = DefaultAlgorithm();
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[]
     )
-    return effective_excitation_hamiltonian(H.operator, ϕ, qp_envs, H.energy; backend = H.backend)
-end
-function (H::Multiline{<:EffectiveExcitationHamiltonian})(
-        ϕ::MultilineQP, alg_environments = DefaultAlgorithm(),
+    scratch = excitation_scratch!(H.scratch, ϕ)
+    # a finite chain is swept serially, and fills the caches of the ground state environments
+    # before the sites access them concurrently
+    if ϕ isa FiniteQP
+        leftenv(H.lenvs, length(ϕ), ϕ.left_gs; backend)
+        rightenv(H.renvs, 1, ϕ.right_gs; backend)
+    end
+
+    # Only the right quasiparticle environments are stored: the sites are visited from left to
+    # right, so the left ones can be generated on the way.
+    halves = Vector{Any}(undef, 2)
+    cached = cached_excitation_envs(scratch, ϕ)
+    tforeach(1:2; scheduler = ϕ isa FiniteQP ? SerialScheduler() : scheduler) do half
+        halves[half] = if isone(half)
+            left_qp_sweep(
+                ϕ, H.operator, alg_environments; lenvs = H.lenvs, backend,
+                allocator = scratch.halves[1]
+            )
+        else
+            right_qp_environments(
+                ϕ, H.operator, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend,
+                allocator = scratch.halves[2], envs = cached
+            )
+        end
+        return nothing
+    end
+    GBL, step = halves[1]
+    qp_envs = halves[2]
+    cache_excitation_envs!(scratch, ϕ, qp_envs)
+
+    return _excitation_sweep(
+        H.operator, ϕ, H.energy, GBL, step, qp_envs, scheduler;
+        backend, allocators = scratch.sites
     )
-    return Multiline(map((x, y) -> x(y, alg_environments), parent(H), parent(ϕ)))
 end
 
-function effective_excitation_hamiltonian(H, ϕ, envs = environments(ϕ, H),
-        backend::AbstractBackend = DefaultBackend())
-    E₀ = effective_excitation_renormalization_energy(H, ϕ, envs.leftenvs, envs.rightenvs; backend = backend)
-    return effective_excitation_hamiltonian(H, ϕ, envs, E₀; backend = backend)
-end
-function effective_excitation_hamiltonian(H, ϕ, qp_envs, E;
-        backend::AbstractBackend = DefaultBackend(), allocator = default_allocator(ϕ, Defaults.scheduler[])
+# Apply the effective Hamiltonian from left to right, where `GBL` is the left quasiparticle
+# environment of the first site and `step` advances it. Only the sites that are being worked on
+# hold on to their `GBL`.
+function _excitation_sweep(
+        H, ϕ, E, GBL, step, envs, scheduler; backend, allocators
     )
     ϕ′ = similar(ϕ)
-    tforeach(1:length(ϕ); scheduler = Defaults.scheduler[]) do loc
-        ϕ′[loc] = _effective_excitation_local_apply(loc, ϕ, H, E[loc], qp_envs;
-            backend = backend, allocator = allocator
+    apply(site, GBL) = (
+        ϕ′[site] = _effective_excitation_local_apply(
+            site, ϕ, H, E[site], GBL, envs; backend, allocator = allocators[site]
+        )
+    )
+    # no more sites than there are threads are in flight, which also bounds how many
+    # environments are held on to
+    inflight = Base.Semaphore(Threads.nthreads())
+    @sync for site in 1:length(ϕ)
+        if scheduler isa SerialScheduler
+            apply(site, GBL)
+        else
+            Base.acquire(inflight)
+            let GBL = GBL
+                Threads.@spawn try
+                    apply(site, GBL)
+                finally
+                    Base.release(inflight)
+                end
+            end
+        end
+        site < length(ϕ) && (GBL = step(GBL, site))
+    end
+    return ϕ′
+end
+function (H::Multiline{T})(
+        ϕ::MultilineQP, alg_environments = DefaultAlgorithm(); kwargs...
+    ) where {T <: EffectiveExcitationHamiltonian}
+    return Multiline(map((x, y) -> x(y, alg_environments; kwargs...), parent(H), parent(ϕ)))
+end
+
+function effective_excitation_hamiltonian(H, ϕ, envs = environments(ϕ, H))
+    E₀ = effective_excitation_renormalization_energy(H, ϕ, envs.leftenvs, envs.rightenvs)
+    return effective_excitation_hamiltonian(H, ϕ, envs, E₀)
+end
+function effective_excitation_hamiltonian(
+        H, ϕ, qp_envs, E, scheduler = Defaults.scheduler[];
+        backend::AbstractBackend = DefaultBackend(), allocators = nothing
+    )
+    ϕ′ = similar(ϕ)
+    # This is the site that fans out, so it is the one that reads the scheduler and derives
+    # the allocator from it, unless every site brings its own (persistent) allocator
+    shared = isnothing(allocators) ? default_allocator(ϕ.left_gs, scheduler) : nothing
+    tforeach(1:length(ϕ); scheduler) do loc
+        allocator = isnothing(allocators) ? shared : allocators[loc]
+        ϕ′[loc] = _effective_excitation_local_apply(
+            loc, ϕ, H, E[loc], qp_envs.leftBenvs[loc], qp_envs; backend, allocator
         )
         return nothing
     end
@@ -358,12 +466,13 @@ function effective_excitation_hamiltonian(H::MultilineMPO, ϕ::MultilineQP, envs
     )
 end
 
-function _effective_excitation_local_apply(site, ϕ, H::MPOHamiltonian, E::Number, envs;
-        backend::AbstractBackend = DefaultBackend(), allocator = default_allocator(H, Defaults.scheduler[])
+function _effective_excitation_local_apply(
+        site, ϕ, H::MPOHamiltonian, E::Number, GBL, envs;
+        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     B = ϕ[site]
-    GL = leftenv(envs.leftenvs, site, ϕ.left_gs)
-    GR = rightenv(envs.rightenvs, site, ϕ.right_gs)
+    GL = leftenv(envs.leftenvs, site, ϕ.left_gs; backend, allocator)
+    GR = rightenv(envs.rightenvs, site, ϕ.right_gs; backend, allocator)
 
     # renormalize first -> allocates destination
     B′ = scale(B, -E)
@@ -374,7 +483,6 @@ function _effective_excitation_local_apply(site, ϕ, H::MPOHamiltonian, E::Numbe
     # B to the left
     if site > 1 || ϕ isa InfiniteQP
         AR = ϕ.right_gs.AR[site]
-        GBL = envs.leftBenvs[site]
         @plansor backend = backend allocator = allocator B′[-1 -2; -3 -4] += GBL[-1 4; -3 5] * AR[5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
     end
 
@@ -388,19 +496,20 @@ function _effective_excitation_local_apply(site, ϕ, H::MPOHamiltonian, E::Numbe
     return B′
 end
 
-function _effective_excitation_local_apply(site, ϕ, H::MPO, E::Number, envs;
+function _effective_excitation_local_apply(
+        site, ϕ, H::MPO, E::Number, GBL, envs;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     left_gs = ϕ.left_gs
     right_gs = ϕ.right_gs
 
     B = ϕ[site]
-    GL = leftenv(envs.leftenvs, site, ϕ.left_gs)
-    GR = rightenv(envs.rightenvs, site, ϕ.right_gs)
+    GL = leftenv(envs.leftenvs, site, ϕ.left_gs; backend, allocator)
+    GR = rightenv(envs.rightenvs, site, ϕ.right_gs; backend, allocator)
 
     @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] := GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
 
-    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += envs.leftBenvs[site][-1 4; -3 5] *
+    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += GBL[-1 4; -3 5] *
         right_gs.AR[site][5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
 
     @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += GL[-1 2; 1] * left_gs.AL[site][1 3; 4] *
@@ -409,21 +518,17 @@ function _effective_excitation_local_apply(site, ϕ, H::MPO, E::Number, envs;
     return scale!(T, inv(E))
 end
 
-function effective_excitation_renormalization_energy(H, ϕ, lenvs, renvs;
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
-    )
+function effective_excitation_renormalization_energy(H, ϕ, lenvs, renvs)
     ψ_left = ϕ.left_gs
     ψ_right = ϕ.right_gs
     E = Vector{scalartype(ϕ)}(undef, length(ϕ))
     for i in eachindex(E)
         E[i] = contract_mpo_expval(
-            ψ_left.AC[i], leftenv(lenvs, i, ψ_left), H[i], rightenv(lenvs, i, ψ_left);
-            backend = backend, allocator = allocator
+            ψ_left.AC[i], leftenv(lenvs, i, ψ_left), H[i], rightenv(lenvs, i, ψ_left)
         )
         if istopological(ϕ)
             E[i] += contract_mpo_expval(
-                ψ_right.AC[i], leftenv(renvs, i, ψ_right), H[i], rightenv(renvs, i, ψ_right);
-                backend = backend, allocator = allocator
+                ψ_right.AC[i], leftenv(renvs, i, ψ_right), H[i], rightenv(renvs, i, ψ_right)
             )
             E[i] /= 2
         end

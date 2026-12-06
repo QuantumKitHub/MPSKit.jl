@@ -12,7 +12,7 @@ export braille
 export FiniteMPS
 export InfiniteMPS
 export WindowMPS
-export MultilineMPS
+export MultilineMPS, InfiniteMultilineMPS, FiniteMultilineMPS
 export QP, LeftGaugedQP, RightGaugedQP
 
 # operators:
@@ -20,7 +20,7 @@ export AbstractMPO
 export MPO, FiniteMPO, InfiniteMPO
 export JordanMPOTensor
 export MPOHamiltonian, FiniteMPOHamiltonian, InfiniteMPOHamiltonian, WindowMPOHamiltonian
-export MultilineMPO
+export MultilineMPO, InfiniteMultilineMPO, FiniteMultilineMPO
 export UntimedOperator, TimedOperator, MultipliedOperator, LazySum
 
 # environments:
@@ -35,21 +35,25 @@ export VUMPS, VOMPS, DMRG, DMRG2, IDMRG, IDMRG2, GradientGrassmann
 export excitations
 export FiniteExcited, QuasiparticleAnsatz, ChepigaAnsatz, ChepigaAnsatz2
 export time_evolve, timestep, timestep!, make_time_mpo
-export TDVP, TDVP2, BUG, WI, WII, TaylorCluster
+export AlgorithmInfo, convergence_measure
+export TDVP, TDVP2, BUG, WI, WII, TaylorCluster, ClusterExpansion
 export changebonds, changebonds!
 export VUMPSSvdCut, OptimalExpand, SvdCut, RandExpand, SketchedExpand
 export NoiseSchedule, FunctionalSchedule, ExponentialDecay, Warmup, DMRG3S
 export Zipup
 export propagator
 export DynamicalDMRG, NaiveInvert, Jeckelmann
+export linear_solve, linear_solve!
+export DMRGSolve, DMRGSolve2, Galerkin, LeastSquares
 export exact_diagonalization, fidelity_susceptibility
 
 # toolbox:
-export expectation_value, correlator, variance
+export expectation_value, leading_eigenvalue, correlator, variance
 export correlation_length, marek_gap, transfer_spectrum
 export entropy, entanglement_spectrum
 export open_boundary_conditions, periodic_boundary_conditions
 export entanglementplot, transferplot
+export entanglement_plot, entanglement_plot!, transfer_plot, transfer_plot!
 export r_LL, l_LL, r_RR, l_RR, r_RL, r_LR, l_RL, l_LR # TODO: rename
 
 # unexported
@@ -57,7 +61,9 @@ using Compat: @compat
 @compat public DynamicTols, DynamicTol, AdaptiveKrylov
 @compat public VERBOSE_NONE, VERBOSE_WARN, VERBOSE_CONV, VERBOSE_ITER, VERBOSE_ALL
 @compat public IterLog, loginit!, logiter!, logfinish!, logcancel!
+@compat public @log_initialization, @log_iteration, @log_convergence, @log_nonconvergence
 @compat public default_allocator
+@compat public EnvironmentStorage, MemoryStorage, DiskStorage
 
 # Imports
 # -------
@@ -76,11 +82,11 @@ using KrylovKit: KrylovAlgorithm
 using OptimKit
 using Base.Threads
 using Base.Iterators
-using RecipesBase
 using VectorInterface
 using Accessors
 using HalfIntegers
 using DocStringExtensions
+using Mmap: Mmap
 
 using LinearAlgebra: diag, Diagonal
 using LinearAlgebra: LinearAlgebra
@@ -88,7 +94,7 @@ using Random
 using Base: @kwdef, @propagate_inbounds
 using LoggingExtras
 using OhMyThreads
-using TimerOutputs: TimerOutput, @timeit, timeit, reset_timer!, disable_timer!, enable_timer!
+using TimerOutputs: TimerOutput, NoTimerOutput, @timeit, timeit, print_timer
 
 # Includes
 # --------
@@ -104,6 +110,7 @@ include("utility/allocator.jl")
 include("utility/logging.jl")
 using .IterativeLoggers
 include("utility/iterativesolvers.jl")
+include("utility/algorithminfo.jl")
 
 include("utility/styles.jl")
 include("utility/periodicarray.jl")
@@ -116,8 +123,8 @@ include("utility/linearcombination.jl")
 # maybe we should introduce an abstract state type
 include("states/abstractmps.jl")
 include("states/infinitemps.jl")
-include("states/multilinemps.jl")
 include("states/finitemps.jl")
+include("states/multilinemps.jl")
 include("states/windowmps.jl")
 include("states/orthoview.jl")
 include("states/quasiparticle_state.jl")
@@ -138,6 +145,7 @@ include("operators/lazysum.jl")
 include("transfermatrix/transfermatrix.jl")
 include("transfermatrix/transfer.jl")
 
+include("environments/storage.jl")
 include("environments/abstract_envs.jl")
 include("environments/finite_envs.jl")
 include("environments/infinite_envs.jl")
@@ -171,6 +179,7 @@ include("algorithms/timestep/tdvp.jl")
 include("algorithms/timestep/bug.jl")
 include("algorithms/timestep/taylorcluster.jl")
 include("algorithms/timestep/wii.jl")
+include("algorithms/timestep/clusterexpansion.jl")
 include("algorithms/timestep/integrators.jl")
 include("algorithms/timestep/time_evolve.jl")
 
@@ -204,6 +213,9 @@ include("algorithms/approximate/idmrg.jl")
 include("algorithms/ED.jl")
 
 include("algorithms/unionalg.jl")
+
+include("algorithms/linear_solve/linear_solve.jl")
+include("algorithms/linear_solve/flinear_solve.jl")
 
 include("utility/show.jl")
 
