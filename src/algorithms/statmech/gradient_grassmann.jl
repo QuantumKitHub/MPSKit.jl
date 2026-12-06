@@ -2,11 +2,13 @@ function leading_boundary(
         state::InfiniteMultilineMPS,
         operator::InfiniteMultilineMPO,
         alg::GradientGrassmann,
-        envs::MultilineEnvironments = environments(state, operator, state)
+        envs::MultilineEnvironments = environments(state, operator, state; alg.backend)
     )
     # read the scheduler here rather than in `fg`, so that the allocator it selects is inferable
     scheduler = Defaults.scheduler[]
-    fg(x) = GrassmannMPS.fg(x, operator, envs; alg.backend, scheduler)
+    # persistent scratch allocators, so that every call of `fg` reuses the same buffers
+    scratch = GrassmannMPS.fg_scratch(state)
+    fg(x) = GrassmannMPS.fg(x, operator, envs; alg.backend, scheduler, scratch)
     x, f, g, _, normgradhistory = optimize(
         fg, state,
         alg.method;

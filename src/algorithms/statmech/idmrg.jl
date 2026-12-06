@@ -57,7 +57,7 @@ function sweep!(it::IterativeSolver{<:IDMRG}, state::IDMRGState{<:MultilineMPS},
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; iter, g_global = state.ϵ)
     for col in 1:width(ψ)
         Hac = AC_hamiltonian(col, ψ, operator, ψ, envs; alg.backend, allocator)
-        _, ψ.AC[:, col] = fixedpoint(Hac, ψ.AC[:, col], :LM, alg_eigsolve)
+        _, ψ.AC[:, col] = fixedpoint(Hac, ψ.AC[:, col], :LM, alg_eigsolve, allocator)
 
         for row in 1:size(ψ, 1)
             ac = ψ.AC[row, col]
@@ -75,7 +75,7 @@ function sweep!(it::IterativeSolver{<:IDMRG}, state::IDMRGState{<:MultilineMPS},
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; iter, g_global = state.ϵ)
     for col in width(ψ):-1:1
         Hac = AC_hamiltonian(col, ψ, operator, ψ, envs; alg.backend, allocator)
-        _, ψ.AC[:, col] = fixedpoint(Hac, ψ.AC[:, col], :LM, alg_eigsolve)
+        _, ψ.AC[:, col] = fixedpoint(Hac, ψ.AC[:, col], :LM, alg_eigsolve, allocator)
 
         for row in 1:size(ψ, 1)
             ψ.C[row, col - 1], temp = right_orth!(_transpose_tail(ψ.AC[row, col]; copy = true))
@@ -95,7 +95,7 @@ function sweep!(it::IterativeSolver{<:IDMRG2}, state::IDMRGState{<:MultilineMPS}
     for site in 1:(width(ψ) - 1)
         ac2 = AC2(ψ, site; kind = :ACAR)
         h = AC2_hamiltonian(site, ψ, operator, ψ, envs; alg.backend, allocator)
-        _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve)
+        _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve, allocator)
 
         for row in 1:size(ψ, 1)
             al, c, ar, ϵ_truncs[row + 1, site] = svd_trunc!(ac2′[row]; trunc = alg.trunc, alg = alg.alg_svd)
@@ -119,7 +119,7 @@ function sweep!(it::IterativeSolver{<:IDMRG2}, state::IDMRGState{<:MultilineMPS}
     ψ.AC[:, 1] .= _mul_tail.(ψ.AL[:, 1], ψ.C[:, 1])
     ac2 = AC2(ψ, site; kind = :ALAC)
     h = AC2_hamiltonian(site, ψ, operator, ψ, envs; alg.backend, allocator)
-    _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve)
+    _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve, allocator)
 
     for row in 1:size(ψ, 1)
         al, c, ar, ϵ_truncs[row + 1, site] = svd_trunc!(ac2′[row]; trunc = alg.trunc, alg = alg.alg_svd)
@@ -146,7 +146,7 @@ function sweep!(it::IterativeSolver{<:IDMRG2}, state::IDMRGState{<:MultilineMPS}
     for site in reverse(1:(width(ψ) - 1))
         ac2 = AC2(ψ, site; kind = :ALAC)
         h = AC2_hamiltonian(site, ψ, operator, ψ, envs; alg.backend, allocator)
-        _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve)
+        _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve, allocator)
 
         for row in 1:size(ψ, 1)
             al, c, ar, ϵ_truncs[row + 1, site] = svd_trunc!(ac2′[row]; trunc = alg.trunc, alg = alg.alg_svd)
@@ -169,7 +169,7 @@ function sweep!(it::IterativeSolver{<:IDMRG2}, state::IDMRGState{<:MultilineMPS}
     ψ.AR[:, 1] .= _transpose_front.(ψ.C[:, end] .\ _transpose_tail.(ψ.AC[:, 1]))
     ac2 = AC2(ψ, 0; kind = :ACAR)
     h = AC2_hamiltonian(0, ψ, operator, ψ, envs; alg.backend, allocator)
-    _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve)
+    _, ac2′ = fixedpoint(h, ac2, :LM, alg_eigsolve, allocator)
 
     for row in 1:size(ψ, 1)
         al, c, ar, ϵ_truncs[row + 1, end] = svd_trunc!(ac2′[row]; trunc = alg.trunc, alg = alg.alg_svd)

@@ -52,19 +52,30 @@ function environments(
     return Multiline(PeriodicVector(envs))
 end
 
+# `envs`: environments of a previous excitation of the same structure, whose storage is reused
+# `allocators`: a dedicated scratch allocator for each of the two halves, kept by the caller
+function _qp_benvs(exci, H, lenvs, renvs, envs)
+    if isnothing(envs)
+        lBs = PeriodicVector([allocate_GBL(exci, H, exci, i) for i in 1:length(exci)])
+        rBs = PeriodicVector([allocate_GBR(exci, H, exci, i) for i in 1:length(exci)])
+        return InfiniteQPEnvironments(lBs, rBs, lenvs, renvs)
+    end
+    return InfiniteQPEnvironments(envs.leftBenvs, envs.rightBenvs, lenvs, renvs)
+end
+_half_allocator(exci, ::Nothing, half) = default_allocator(exci.left_gs, SerialScheduler())
+_half_allocator(exci, allocators, half) = allocators[half]
+
 function environments(
         exci::InfiniteQP, H::InfiniteMPOHamiltonian, above, alg; lenvs, renvs = lenvs,
-        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[]
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
+        allocators = nothing, envs = nothing
     )
     solver = resolve_environment_solver(alg, exci, H, exci)
-
-    lBs = PeriodicVector([allocate_GBL(exci, H, exci, i) for i in 1:length(exci)])
-    rBs = PeriodicVector([allocate_GBR(exci, H, exci, i) for i in 1:length(exci)])
-    envs = InfiniteQPEnvironments(lBs, rBs, lenvs, renvs)
+    envs = _qp_benvs(exci, H, lenvs, renvs, envs)
 
     # concurrency depends on scheduler, but each half takes its own dedicated scratch allocator
     tforeach(1:2; scheduler) do half
-        allocator = default_allocator(exci.left_gs, SerialScheduler())
+        allocator = _half_allocator(exci, allocators, half)
         if isone(half)
             compute_leftenvs!(envs, exci, H, above, solver; backend, allocator)
         else
@@ -168,10 +179,10 @@ function environments(
         exci::FiniteQP, H::FiniteMPOHamiltonian, above = exci, alg = nothing;
         lenvs = environments(exci.left_gs, H, exci.left_gs),
         renvs = istopological(exci) ? environments(exci.right_gs, H, exci.right_gs) : lenvs,
-        backend::AbstractBackend = DefaultBackend()
+        backend::AbstractBackend = DefaultBackend(), allocators = nothing, envs = nothing
     )
     # the sweeps below are serial, so a single allocator serves the whole chain
-    allocator = default_allocator(exci.left_gs, SerialScheduler())
+    allocator = _half_allocator(exci, allocators, 1)
 
     AL = exci.left_gs.AL
     AR = exci.right_gs.AR
@@ -200,19 +211,17 @@ end
 
 function environments(
         exci::InfiniteQP, O::InfiniteMPO, above, alg; lenvs, renvs,
-        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[]
+        backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
+        allocators = nothing, envs = nothing
     )
     istopological(exci) &&
         @warn "there is a phase ambiguity in topologically nontrivial statmech excitations"
     solver = resolve_environment_solver(alg, exci, O, exci)
-
-    GBL = PeriodicVector([allocate_GBL(exci, O, exci, i) for i in 1:length(exci)])
-    GBR = PeriodicVector([allocate_GBR(exci, O, exci, i) for i in 1:length(exci)])
-    envs = InfiniteQPEnvironments(GBL, GBR, lenvs, renvs)
+    envs = _qp_benvs(exci, O, lenvs, renvs, envs)
 
     # concurrency depends on scheduler, but each half takes its own dedicated scratch allocator
     tforeach(1:2; scheduler) do half
-        allocator = default_allocator(exci.left_gs, SerialScheduler())
+        allocator = _half_allocator(exci, allocators, half)
         if isone(half)
             compute_leftenvs!(envs, exci, O, above, solver; backend, allocator)
         else

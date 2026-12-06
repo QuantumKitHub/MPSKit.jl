@@ -150,7 +150,7 @@ function local_update!(
     ac_old = ψ.AC[site]
     λ, AC′, info = @timeit timeroutput "AC_eigsolve" begin
         H_effective = AC_hamiltonian(site, ψ, O, ψ, envs; alg.backend, allocator)
-        fixedpoint(H_effective, ac_old, :SR, alg_eigsolve)
+        fixedpoint(H_effective, ac_old, :SR, alg_eigsolve, allocator)
     end
 
     alg_gauge = _update_alg_gauge(alg.alg_gauge, iter, ϵ_global)
@@ -276,7 +276,7 @@ function local_update!(
     # 1. local two-site update
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; decay_rate, g_local = ϵ_local, g_global = ϵ_global, eps_trunc = ϵ_trunc)
     newA2center, info = @timeit timeroutput "AC2_eigsolve" begin
-        _, newA2center, info = fixedpoint(Heff, ac2, :SR, alg_eigsolve)
+        _, newA2center, info = fixedpoint(Heff, ac2, :SR, alg_eigsolve, allocator)
         (newA2center, info)
     end
 

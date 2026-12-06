@@ -297,23 +297,73 @@ end
 #                                H_eff                                         #
 ################################################################################
 
+"""
+    ExcitationScratch
+
+Memory that an [`EffectiveExcitationHamiltonian`](@ref) keeps between its applications, which
+are the matrix-vector products of the excitation eigensolver: the scratch allocators of the two
+environment halves and of the local applications (one per site, as the sites are handled
+concurrently), and the quasiparticle environments of the previous application, which are
+refreshed in place rather than allocated anew. The allocators are created on first use, from
+the ground state they will serve.
+"""
+mutable struct ExcitationScratch
+    halves::Any
+    sites::Any
+    envs::Any
+    key::Any # the ground states and auxiliary space the cached environments belong to
+end
+ExcitationScratch() = ExcitationScratch(nothing, nothing, nothing, nothing)
+
+function excitation_scratch!(s::ExcitationScratch, ϕ::QP)
+    if isnothing(s.halves) || length(s.sites) != length(ϕ)
+        gs = ϕ.left_gs
+        s.halves = (default_allocator(gs, SerialScheduler()), default_allocator(gs, SerialScheduler()))
+        s.sites = [default_allocator(gs, SerialScheduler()) for _ in 1:length(ϕ)]
+    end
+    return s
+end
+
+# the previous environments are only reused for an excitation of the same structure
+function cached_excitation_envs(s::ExcitationScratch, ϕ::QP)
+    key = (ϕ.left_gs, ϕ.right_gs, auxiliaryspace(ϕ))
+    isnothing(s.key) && return nothing
+    (s.key[1] === key[1] && s.key[2] === key[2] && s.key[3] == key[3]) || return nothing
+    return s.envs
+end
+function cache_excitation_envs!(s::ExcitationScratch, ϕ::QP, envs)
+    s.key = (ϕ.left_gs, ϕ.right_gs, auxiliaryspace(ϕ))
+    s.envs = envs
+    return s
+end
+
 struct EffectiveExcitationHamiltonian{TO, TGL, TGR, E}
     operator::TO
     lenvs::TGL
     renvs::TGR
     energy::E
+    scratch::ExcitationScratch
 end
+EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy) =
+    EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy, ExcitationScratch())
 # to allow Multiline checks
 Base.length(H::EffectiveExcitationHamiltonian) = length(H.operator)
+
+
 
 function (H::EffectiveExcitationHamiltonian)(
         ϕ::QP, alg_environments = DefaultAlgorithm();
         backend::AbstractBackend = DefaultBackend()
     )
+    scratch = excitation_scratch!(H.scratch, ϕ)
     qp_envs = environments(
-        ϕ, H.operator, ϕ, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend
+        ϕ, H.operator, ϕ, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend,
+        allocators = scratch.halves, envs = cached_excitation_envs(scratch, ϕ)
     )
-    return effective_excitation_hamiltonian(H.operator, ϕ, qp_envs, H.energy; backend)
+    cache_excitation_envs!(scratch, ϕ, qp_envs)
+    return effective_excitation_hamiltonian(
+        H.operator, ϕ, qp_envs, H.energy; backend, allocators = scratch.sites
+    )
 end
 function (H::Multiline{T})(
         ϕ::MultilineQP, alg_environments = DefaultAlgorithm(); kwargs...
@@ -327,13 +377,14 @@ function effective_excitation_hamiltonian(H, ϕ, envs = environments(ϕ, H))
 end
 function effective_excitation_hamiltonian(
         H, ϕ, qp_envs, E, scheduler = Defaults.scheduler[];
-        backend::AbstractBackend = DefaultBackend()
+        backend::AbstractBackend = DefaultBackend(), allocators = nothing
     )
     ϕ′ = similar(ϕ)
     # This is the site that fans out, so it is the one that reads the scheduler and derives
-    # the allocator from it
-    allocator = default_allocator(ϕ.left_gs, scheduler)
+    # the allocator from it, unless every site brings its own (persistent) allocator
+    shared = isnothing(allocators) ? default_allocator(ϕ.left_gs, scheduler) : nothing
     tforeach(1:length(ϕ); scheduler) do loc
+        allocator = isnothing(allocators) ? shared : allocators[loc]
         ϕ′[loc] = _effective_excitation_local_apply(
             loc, ϕ, H, E[loc], qp_envs; backend, allocator
         )
@@ -369,20 +420,20 @@ function _effective_excitation_local_apply(
     B′ = scale(B, -E)
 
     # B in center
-    @plansor B′[-1 -2; -3 -4] += GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
+    @plansor backend = backend allocator = allocator B′[-1 -2; -3 -4] += GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
 
     # B to the left
     if site > 1 || ϕ isa InfiniteQP
         AR = ϕ.right_gs.AR[site]
         GBL = envs.leftBenvs[site]
-        @plansor B′[-1 -2; -3 -4] += GBL[-1 4; -3 5] * AR[5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
+        @plansor backend = backend allocator = allocator B′[-1 -2; -3 -4] += GBL[-1 4; -3 5] * AR[5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
     end
 
     # B to the right
     if site < length(ϕ.left_gs) || ϕ isa InfiniteQP
         AL = ϕ.left_gs.AL[site]
         GBR = envs.rightBenvs[site]
-        @plansor B′[-1 -2; -3 -4] += GL[-1 2; 1] * AL[1 3; 4] * H[site][2 -2; 3 5] * GBR[4 5; -3 -4]
+        @plansor backend = backend allocator = allocator B′[-1 -2; -3 -4] += GL[-1 2; 1] * AL[1 3; 4] * H[site][2 -2; 3 5] * GBR[4 5; -3 -4]
     end
 
     return B′
@@ -399,12 +450,12 @@ function _effective_excitation_local_apply(
     GL = leftenv(envs.leftenvs, site, ϕ.left_gs; backend, allocator)
     GR = rightenv(envs.rightenvs, site, ϕ.right_gs; backend, allocator)
 
-    @plansor T[-1 -2; -3 -4] := GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
+    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] := GL[-1 5; 4] * B[4 2; -3 1] * H[site][5 -2; 2 3] * GR[1 3; -4]
 
-    @plansor T[-1 -2; -3 -4] += envs.leftBenvs[site][-1 4; -3 5] *
+    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += envs.leftBenvs[site][-1 4; -3 5] *
         right_gs.AR[site][5 2; 1] * H[site][4 -2; 2 3] * GR[1 3; -4]
 
-    @plansor T[-1 -2; -3 -4] += GL[-1 2; 1] * left_gs.AL[site][1 3; 4] *
+    @plansor backend = backend allocator = allocator T[-1 -2; -3 -4] += GL[-1 2; 1] * left_gs.AL[site][1 3; 4] *
         H[site][2 -2; 3 5] * envs.rightBenvs[site][4 5; -3 -4]
 
     return scale!(T, inv(E))

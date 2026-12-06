@@ -266,13 +266,28 @@ function _apply_boundaries(GL_I, x::MPOTensor, GR_E, backend, allocator)
 end
 # The output lives on the bra, whose virtual spaces are those of `xL` on the left and `xR` on the right.
 _zero_output(x, xL, xR) = xL === xR ? zerovector(x) : zerovector!(similar(x, codomain(xL) ← domain(xR)))
+# with an output allocator, the zeroed output is a temporary of that allocator instead
+function _zero_output(x, xL, xR, allocator)
+    (isnothing(allocator) || !(x isa TensorMap)) && return _zero_output(x, xL, xR)
+    V = xL === xR ? space(x) : codomain(xL) ← domain(xR)
+    return zerovector!(TensorOperations.tensoralloc(typeof(x), V, Val(true), allocator))
+end
+
+# the output of the bulk part, served from `out` when given (see `apply_into_scratch`)
+_apply_bulk(A, x, ::Nothing) = A(x)
+_apply_bulk(A, x, out) = apply_into_scratch(A, x, out)
 # The identity in the onsite folds of `prepare_operator!!` is the boundary environment.
 _boundary(G, t, i) = ismissing(G) ? TensorKit.id(storagetype(t), space(t, i)) : G
 
-function (H::JordanMPO_AC_Hamiltonian)(x::MPSTensor)
+(H::JordanMPO_AC_Hamiltonian)(x::MPSTensor) = _jordan_apply(H, x, nothing)
+apply_into_scratch(H::JordanMPO_AC_Hamiltonian, x::MPSTensor, out) = _jordan_apply(H, x, out)
+
+# `out` is either `nothing` (allocate the output on the heap) or the allocator to take it from;
+# the output is allocated before any of the contractions below take their scratch checkpoints
+function _jordan_apply(H::JordanMPO_AC_Hamiltonian, x::MPSTensor, out)
     backend, allocator = H.backend, H.allocator
     xL, xR = _apply_boundaries(H.GL_I, x, H.GR_E, backend, allocator)
-    y = ismissing(H.A) ? _zero_output(x, xL, xR) : H.A(x)
+    y = ismissing(H.A) ? _zero_output(x, xL, xR, out) : _apply_bulk(H.A, x, out)
 
     if !ismissing(H.D)
         xLR = last(_apply_boundaries(missing, xL, H.GR_E, backend, allocator))
@@ -286,10 +301,13 @@ function (H::JordanMPO_AC_Hamiltonian)(x::MPSTensor)
     return y
 end
 
-function (H::JordanMPO_AC2_Hamiltonian)(x::MPOTensor)
+(H::JordanMPO_AC2_Hamiltonian)(x::MPOTensor) = _jordan_apply(H, x, nothing)
+apply_into_scratch(H::JordanMPO_AC2_Hamiltonian, x::MPOTensor, out) = _jordan_apply(H, x, out)
+
+function _jordan_apply(H::JordanMPO_AC2_Hamiltonian, x::MPOTensor, out)
     backend, allocator = H.backend, H.allocator
     xL, xR = _apply_boundaries(H.GL_I, x, H.GR_E, backend, allocator)
-    y = ismissing(H.AA) ? _zero_output(x, xL, xR) : H.AA(x)
+    y = ismissing(H.AA) ? _zero_output(x, xL, xR, out) : _apply_bulk(H.AA, x, out)
     xLR = if ismissing(H.ID) && ismissing(H.CB) && ismissing(H.DE)
         x
     else

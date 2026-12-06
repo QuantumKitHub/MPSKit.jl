@@ -224,7 +224,7 @@ function _localupdate_sweep_idmrg!(
     for pos in 1:length(ψ)
         @timeit timeroutput "AC_eigsolve" begin
             h = AC_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve)
+            _, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "ortho_step" begin
             if pos == length(ψ)
@@ -241,7 +241,7 @@ function _localupdate_sweep_idmrg!(
     for pos in length(ψ):-1:1
         @timeit timeroutput "AC_eigsolve" begin
             h = AC_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            E, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve)
+            E, ψ.AC[pos] = fixedpoint(h, ψ.AC[pos], :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "ortho_step" begin
             ψ.C[pos - 1], temp = right_orth!(_transpose_tail(ψ.AC[pos]; copy = (pos == 1)); positive = true)
@@ -264,7 +264,7 @@ function _localupdate_sweep_idmrg2!(
         @timeit timeroutput "AC2_eigsolve" begin
             ac2 = AC2(ψ, pos; kind = :ACAR)
             h_ac2 = AC2_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "svd_trunc" begin
             al, c, ar, ϵ_truncs[pos] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
@@ -287,7 +287,7 @@ function _localupdate_sweep_idmrg2!(
     @timeit timeroutput "AC2_eigsolve" begin
         ac2 = AC2(ψ, 0; kind = :ALAC)
         h_ac2 = AC2_hamiltonian(0, ψ, H, ψ, envs; backend, allocator)
-        _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+        _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
     end
     @timeit timeroutput "svd_trunc" begin
         al, c, ar, ϵ_truncs[end] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
@@ -315,7 +315,7 @@ function _localupdate_sweep_idmrg2!(
         @timeit timeroutput "AC2_eigsolve" begin
             ac2 = AC2(ψ, pos; kind = :ALAC)
             h_ac2 = AC2_hamiltonian(pos, ψ, H, ψ, envs; backend, allocator)
-            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+            _, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
         end
         @timeit timeroutput "svd_trunc" begin
             al, c, ar, ϵ_truncs[pos] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
@@ -339,7 +339,7 @@ function _localupdate_sweep_idmrg2!(
     @timeit timeroutput "AC2_eigsolve" begin
         ac2 = AC2(ψ, 0; kind = :ACAR)
         h_ac2 = AC2_hamiltonian(0, ψ, H, ψ, envs; backend, allocator)
-        E, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve)
+        E, ac2′ = fixedpoint(h_ac2, ac2, :SR, alg_eigsolve, allocator)
     end
     @timeit timeroutput "svd_trunc" begin
         al, c, ar, ϵ_truncs[end] = svd_trunc!(ac2′; trunc = alg_trunc, alg = alg_svd)
