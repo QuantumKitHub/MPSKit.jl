@@ -48,7 +48,76 @@ Base.:*(tm::AbstractTransferMatrix, vec) = tm(vec);
 Base.:*(vec, tm::AbstractTransferMatrix) = flip(tm)(vec);
 
 # TransferMatrix acting as a function
-(d::ProductTransferMatrix)(vec) = foldr((a, b) -> a(b), d.tms; init = vec);
+function (d::ProductTransferMatrix)(vec)
+    length(d.tms) > 1 || return foldr((a, b) -> a(b), d.tms; init = vec)
+    allocator = last(d.tms).allocator
+    if !(vec isa TensorMap) || allocator isa DefaultAllocator ||
+            !all(tm -> tm isa SingleTransferMatrix && tm.allocator === allocator, d.tms)
+        return foldr((a, b) -> a(b), d.tms; init = vec)
+    end
+    return _apply_buffered(d.tms, vec, allocator)
+end
+
+# Apply a product of single-site transfer matrices, holding the intermediate (per-site) results
+# in temporary scratch memory of `allocator` rather than leaving them to the garbage collector;
+# only the final result is a regular allocation. Falls back to the out-of-place application
+# whenever no in-place transfer is available.
+function _apply_buffered(tms::Vector, vec::TensorMap, allocator)
+    # check that every step has an in-place implementation, and gather the output scalartype
+    T = scalartype(vec)
+    V = space(vec)
+    for k in reverse(eachindex(tms))
+        tm = tms[k]
+        V = _transfer_space(tm, V)
+        isnothing(V) && return foldr((a, b) -> a(b), tms; init = vec)
+        T = promote_type(
+            T, scalartype(tm.above), scalartype(tm.below), _scalartype(tm.middle)
+        )
+    end
+    M = TensorKit.similarstoragetype(storagetype(vec), T)
+
+    cp = allocator_checkpoint!(allocator)
+    x = vec
+    temps = Any[]
+    for k in reverse(eachindex(tms))
+        tm = tms[k]
+        W = _transfer_space(tm, space(x))
+        istemp = k != firstindex(tms)
+        TT = tensormaptype(spacetype(W), numout(W), numin(W), M)
+        y = TensorOperations.tensoralloc(TT, W, Val(istemp), allocator)
+        _apply_inplace!(y, tm, x)
+        istemp && push!(temps, y)
+        x = y
+    end
+    # release the scratch memory, in reverse order of allocation
+    for t in reverse(temps)
+        TensorOperations.tensorfree!(t, allocator)
+    end
+    allocator_reset!(allocator, cp)
+    return x
+end
+
+_scalartype(::Nothing) = Bool
+_scalartype(x) = scalartype(x)
+
+function _transfer_space(tm::SingleTransferMatrix, V)
+    return tm.isflipped ? _transfer_left_space(V, tm.middle, tm.above, tm.below) :
+        _transfer_right_space(V, tm.middle, tm.above, tm.below)
+end
+
+function _apply_inplace!(y, tm::SingleTransferMatrix, x)
+    return if tm.isflipped
+        transfer_left!(
+            y, x, tm.middle, tm.above, tm.below, One(), Zero();
+            tm.backend, tm.allocator
+        )
+    else
+        transfer_right!(
+            y, x, tm.middle, tm.above, tm.below, One(), Zero();
+            tm.backend, tm.allocator
+        )
+    end
+end
 function (d::SingleTransferMatrix)(vec)
     return if d.isflipped
         transfer_left(vec, d.middle, d.above, d.below; d.backend, d.allocator)

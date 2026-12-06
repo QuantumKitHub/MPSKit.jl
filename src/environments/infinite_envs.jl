@@ -218,6 +218,27 @@ function initialize_environments(
     return GLs, GRs
 end
 
+# The diagonal MPO entries `operator[site][i, 1, 1, i]` over the unit cell, for the transfer
+# matrix of the linear problem of level `i`. Scalar multiples of the identity are kept as
+# `BraidingTensor`s, and their scalars are factored out of the (linear) product transfer matrix
+# into `λ`, such that `TransferMatrix(A, diag, A) * λ` is the transfer matrix of the diagonal.
+function _diagonal_entries(operator::InfiniteMPOHamiltonian, i::Int)
+    K = CartesianIndex(i, 1, 1, i)
+    λ = one(scalartype(operator))
+    diag = Vector{Any}(undef, length(operator))
+    for site in eachindex(diag)
+        W = operator[site]
+        if haskey(W, K)
+            O, c = _jordan_entry(W, K)
+            λ *= c
+            diag[site] = O
+        else
+            diag[site] = W[K] # zero tensor
+        end
+    end
+    return map(identity, diag), λ
+end
+
 function compute_leftenvs!(
         envs::InfiniteEnvironments,
         below::InfiniteMPS, operator::InfiniteMPOHamiltonian, above::InfiniteMPS,
@@ -262,9 +283,9 @@ function compute_leftenvs!(
 
         else
             if !isemptylevel(operator, i)
-                diag = map(h -> h[i, 1, 1, i], operator[:])
+                diag, λ = _diagonal_entries(operator, i)
                 T = TransferMatrix(above.AL, diag, below.AL; backend, allocator)
-                GLs[1][i], convhist = linsolve(flip(T), GLs[1][i], prev, alg, 1, -1)
+                GLs[1][i], convhist = linsolve(flip(T), GLs[1][i], prev, alg, 1, -λ)
                 convhist.converged == 0 &&
                     @warn "GL$i failed to converge: normres = $(convhist.normres)"
             end
@@ -280,13 +301,24 @@ function left_cyclethrough!(
         below::InfiniteMPS, H::InfiniteMPOHamiltonian, above::InfiniteMPS = below;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    # TODO: efficient transfer matrix slicing for large unitcells
-    leftinds = 1:index
+    # GL[site + 1][index] = ∑_{j ≤ index} GL[site][j] * T(AL, H[site][j, 1, 1, index], AL),
+    # accumulated in place into the existing destination block, visiting only the nonzero
+    # MPO entries and without materializing identities or slices of the environments
     for site in eachindex(GL)
-        GL[site + 1][index] = GL[site][leftinds] * TransferMatrix(
-            above.AL[site], H[site][leftinds, 1, 1, index], below.AL[site];
-            backend, allocator
-        )
+        W = H[site]
+        src = GL[site]
+        # for a single-site unit cell the destination is one of the sources
+        dst = length(GL) == 1 ? similar(src[index]) : GL[site + 1][index]
+        zerovector!(dst)
+        for j in 1:index
+            K = CartesianIndex(j, 1, 1, index)
+            haskey(W, K) || continue
+            O, c = _jordan_entry(W, K)
+            transfer_left!(
+                dst, src[j], O, above.AL[site], below.AL[site], c, One(); backend, allocator
+            )
+        end
+        GL[site + 1][index] = dst
     end
     return GL
 end
@@ -335,9 +367,9 @@ function compute_rightenvs!(
             end
         else
             if !isemptylevel(operator, i)
-                diag = map(b -> b[i, 1, 1, i], operator[:])
+                diag, λ = _diagonal_entries(operator, i)
                 T = TransferMatrix(above.AR, diag, below.AR; backend, allocator)
-                GRs[end][i], convhist = linsolve(T, GRs[end][i], prev, alg, 1, -1)
+                GRs[end][i], convhist = linsolve(T, GRs[end][i], prev, alg, 1, -λ)
                 convhist.converged == 0 &&
                     @warn "GR$i failed to converge: normres = $(convhist.normres)"
             end
@@ -354,13 +386,22 @@ function right_cyclethrough!(
         below::InfiniteMPS, operator::InfiniteMPOHamiltonian, above::InfiniteMPS = below;
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    # TODO: efficient transfer matrix slicing for large unitcells
+    # GR[site - 1][index] = ∑_{j ≥ index} T(AR, H[site][index, 1, 1, j], AR) * GR[site][j],
+    # accumulated in place (see `left_cyclethrough!`)
     for site in reverse(eachindex(GR))
-        rightinds = index:length(GR[site])
-        GR[site - 1][index] = TransferMatrix(
-            above.AR[site], operator[site][index, 1, 1, rightinds], below.AR[site];
-            backend, allocator
-        ) * GR[site][rightinds]
+        W = operator[site]
+        src = GR[site]
+        dst = length(GR) == 1 ? similar(src[index]) : GR[site - 1][index]
+        zerovector!(dst)
+        for j in index:length(src)
+            K = CartesianIndex(index, 1, 1, j)
+            haskey(W, K) || continue
+            O, c = _jordan_entry(W, K)
+            transfer_right!(
+                dst, src[j], O, above.AR[site], below.AR[site], c, One(); backend, allocator
+            )
+        end
+        GR[site - 1][index] = dst
     end
     return GR
 end

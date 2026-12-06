@@ -27,6 +27,11 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Changed
 
+- The environments of an `InfiniteMPOHamiltonian` allocate less: contributions are accumulated in
+  place for the nonzero MPO entries only, identities are no longer materialized as dense tensors,
+  intermediates of products of transfer matrices live in the scratch allocator, and `VUMPS`
+  evaluates its convergence measure with a scratch allocator.
+
 ### Deprecated
 
 ### Removed

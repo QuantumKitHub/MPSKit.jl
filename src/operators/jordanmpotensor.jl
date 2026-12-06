@@ -198,6 +198,21 @@ end
     return isone(c) ? TensorMap(τ) : scale!(TensorMap(τ), c)
 end
 
+"""
+    _jordan_entry(W, K::CartesianIndex{4}) -> (O, c)
+
+Lightweight access to the (nonzero) entry of a block MPO tensor `W` at virtual position `K`,
+such that the entry equals `c * O`. For a `JordanMPOTensor`, scalar multiples of the identity
+are returned as `(BraidingTensor, c)` without materializing a dense tensor, and genuine
+operators as `(tensor, One())`. Should only be called for keys `K` with `haskey(W, K)`.
+"""
+@propagate_inbounds function _jordan_entry(W::JordanMPOTensor, K::CartesianIndex{4})
+    c = get(W.scalars, K, nothing)
+    c === nothing || return similar_braidingtensor(W, eachspace(W)[K]), c
+    return W.tensors[K], One()
+end
+_jordan_entry(W::AbstractTensorMap, K::CartesianIndex{4}) = W[K], One()
+
 # reduced-leg blocks reconstructed from `tensors` and `scalars`
 function _jordan_A(W::JordanMPOTensor)
     rows, cols = size(W, 1), size(W, 4)

@@ -93,7 +93,10 @@ function dominant_eigsolve(
     iter = 0
 
     mps = copy(mps)
-    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)
+    ϵ = calc_galerkin(
+        mps, operator, mps, envs;
+        alg.backend, allocator = default_allocator(mps, SerialScheduler())
+    )
     alg_environments = adapt_solver(alg.alg_environments; iter, g_global = ϵ)
     recalculate!(
         envs, mps, operator, mps, alg_environments;
@@ -144,7 +147,8 @@ function Base.iterate(it::IterativeSolver{<:VUMPS}, state::VUMPSState)
 
     # error criterion
     ϵ = @timeit timeroutput "calc_galerkin" calc_galerkin(
-        mps, state.operator, mps, envs; it.backend
+        mps, state.operator, mps, envs;
+        it.backend, allocator = default_allocator(mps, SerialScheduler())
     )
 
     # update state
