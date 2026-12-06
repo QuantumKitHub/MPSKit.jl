@@ -24,11 +24,16 @@ end
 
 # Scratch-backed local solves
 # ---------------------------
-# A Krylov solver keeps every matrix-vector product as a basis vector, so the outputs of the
-# effective operator are the bulk of what a local solve allocates. When a `BufferAllocator`
-# is supplied, those outputs are carved out of it instead of the heap: the whole solve runs
-# between a checkpoint and a reset of the buffer, and whatever the solver returns that still
-# lives in the buffer is copied out before the reset.
+# A Krylov solve applies the effective operator many times, and every output is a tensor of the
+# size of the vector it acts on. When a `BufferAllocator` is supplied, those outputs are carved
+# out of it instead of the heap: the whole solve runs between a checkpoint and a reset of the
+# buffer, and whatever the solver returns that still lives in the buffer is copied out before
+# the reset.
+#
+# How much of the Krylov basis ends up in the buffer depends on the solver (KrylovKit 0.10.4).
+# Lanczos orthogonalizes an output in place and reuses it as the next basis vector. Arnoldi, and
+# GMRES which is built on it, instead push a rescaled copy, `push!(V, scale(r, 1 / β))`, which
+# lives on the heap, so for them the buffer only serves the operator outputs themselves.
 
 """
     ScratchOutputOperator(op, allocator, limit)
@@ -38,8 +43,8 @@ Wraps the linear operator `op` such that its first `limit` outputs are allocated
 [`apply_into_scratch`](@ref).
 
 The scratch space is only released as a whole, so `limit` bounds how much of it a solve that
-restarts many times can claim; it is meant to cover the Krylov basis. Further outputs are
-regular allocations.
+restarts many times can claim; it is meant to cover the applications that build up one Krylov
+subspace. Further outputs are regular allocations.
 """
 struct ScratchOutputOperator{O, A}
     op::O
@@ -55,7 +60,7 @@ function (S::ScratchOutputOperator)(x)
 end
 (S::ScratchOutputOperator)(x, t::Number) = S(x)
 
-# the number of outputs that make up a Krylov basis of `alg`, plus the initial residual
+# the number of applications that build up a Krylov subspace of `alg`, plus the initial residual
 scratch_outputs(alg) = hasproperty(alg, :krylovdim) ? alg.krylovdim + 2 : Defaults.krylovdim + 2
 
 """
@@ -70,10 +75,11 @@ apply_into_scratch(op, x, allocator) = op(x)
 """
     fixedpoint(A, x₀, which::Symbol, alg, scratch) -> val, vec, info
 
-Variant of `fixedpoint` that serves the outputs of `A`, and with them the Krylov basis, from
-the scratch allocator `scratch`. Only a `TensorOperations.BufferAllocator` is used this way;
-any other allocator falls back on the plain solve. The returned vectors never refer to the
-scratch space.
+Variant of `fixedpoint` that serves the outputs of `A` from the scratch allocator `scratch`.
+With `Lanczos` these outputs become the Krylov basis vectors, whereas `Arnoldi` keeps heap
+copies of them as its basis. Only a `TensorOperations.BufferAllocator` is used this way; any
+other allocator falls back on the plain solve. The returned vectors never refer to the scratch
+space.
 """
 fixedpoint(A, x₀, which::Symbol, alg, scratch) = fixedpoint(A, x₀, which, alg)
 function fixedpoint(A, x₀, which::Symbol, alg, scratch::BufferAllocator)
@@ -85,8 +91,9 @@ end
 """
     linsolve_scratch(A, b, x₀, alg, a₀, a₁, scratch) -> x, info
 
-Variant of `KrylovKit.linsolve` that serves the outputs of `A`, and with them the Krylov basis,
-from the scratch allocator `scratch`, in the same way as [`fixedpoint`](@ref) does.
+Variant of `KrylovKit.linsolve` that serves the outputs of `A` from the scratch allocator
+`scratch`, in the same way as [`fixedpoint`](@ref) does. Note that `GMRES` keeps heap copies of
+these outputs as its Krylov basis.
 """
 linsolve_scratch(A, b, x₀, alg, a₀, a₁, scratch) = linsolve(A, b, x₀, alg, a₀, a₁)
 function linsolve_scratch(A, b, x₀, alg, a₀, a₁, scratch::BufferAllocator)

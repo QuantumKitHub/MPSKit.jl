@@ -41,6 +41,7 @@ function Base.iterate(it::IterativeSolver{<:Union{DMRG, DMRG2}}, state::Approxim
     state = setproperties(state; ϵ = 0.0)
     state = sweep!(it, state, Val(:right), iter)
     state = sweep!(it, state, Val(:left), iter)
+    compact_environments!(state.envs)
     ψ, envs = it.finalize(
         iter, state.mps, state.operator, state.envs
     )::Tuple{typeof(state.mps), typeof(state.envs)}

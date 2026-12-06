@@ -171,6 +171,7 @@ function changebonds!(ψ::AbstractFiniteMPS, H, alg::SketchedExpand, envs = envi
     for i in 1:(length(ψ) - 1)
         changebond!(i, Val(:right), ψ, H, alg, envs)
     end
+    compact_environments!(envs)
     return ψ, envs
 end
 

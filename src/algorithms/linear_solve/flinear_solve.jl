@@ -125,6 +125,10 @@ function Base.iterate(
     iter = state.iter + 1
     state = sweep!(it, state, Val(:right), iter)
     state = sweep!(it, state, Val(:left), iter)
+    # `openvs` is `envs` unless `finalize` replaced the latter; compacting twice is harmless,
+    # as is compacting the operator `Asq`, which is part of the context
+    compact_environments!(state.envs)
+    foreach(compact_environments!, state.context)
     x, envs = it.finalize(
         iter, state.mps, state.operator, state.envs
     )::Tuple{typeof(state.mps), typeof(state.envs)}

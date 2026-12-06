@@ -23,7 +23,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 - `MPSKit.EnvironmentStorage`, with `MPSKit.MemoryStorage` and `MPSKit.DiskStorage`: a storage layer
   that can keep long-lived tensors in memory-mapped scratch files (Julia 1.11 or later on Unix), in
-  a directory set by `MPSKit.Defaults.envdir`. Environments do not use it yet.
+  a directory set by `MPSKit.Defaults.envdir`. Finite, infinite and quasiparticle environments
+  accept it through the `storage` keyword of `environments`. Finite environments in `DiskStorage`
+  do not cache the prepared halves of the effective Hamiltonians, which would live on the heap and
+  can be several times larger than the environments; they are recomputed at every local update.
 - `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, `VUMPS`, `VOMPS`, `DMRGSolve`, `DMRGSolve2` and
   `DynamicalDMRG` take a `miniter` keyword (default `1`): the minimal number of iterations before
   the algorithm may stop on convergence. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
@@ -34,6 +37,9 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   place for the nonzero MPO entries only, identities are no longer materialized as dense tensors,
   intermediates of products of transfer matrices live in the scratch allocator, and `VUMPS`
   evaluates its convergence measure with a scratch allocator.
+- Local eigensolves and the environment solves of `InfiniteEnvironments` serve the outputs of the
+  operator from a scratch allocator. With KrylovKit 0.10.4 only `Lanczos` also reuses these outputs
+  as its Krylov basis vectors; `Arnoldi` and `GMRES` keep heap copies of them as their basis.
 - The compatibility bounds are raised to TensorOperations 5.8 and BlockTensorKit 0.3.21.
 
 ### Deprecated
@@ -42,6 +48,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Fixed
 
+- `DiskStorage` environments are now compacted, and thereby moved into their scratch file, after
+  every sweep of finite `linear_solve` and of the finite `DMRG`/`DMRG2` approximation, after finite
+  `changebonds!` with `OptimalExpand` or `SketchedExpand`, after every finite `GradientGrassmann`
+  gradient, and for the environments of a `LinearCombination` (`LazyLincoCache`).
 - `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
   projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
   rejects as boxed captures. They are now computed one after the other within each site, as in the

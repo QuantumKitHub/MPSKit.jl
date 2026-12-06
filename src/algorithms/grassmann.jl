@@ -12,7 +12,7 @@ module GrassmannMPS
 
 using ..MPSKit
 using ..MPSKit: AbstractMPSEnvironments, InfiniteEnvironments, MultilineEnvironments, site_type, width,
-    AC_projection, recalculate!, NoTimerOutput, @timeit, default_allocator
+    AC_projection, recalculate!, compact_environments!, NoTimerOutput, @timeit, default_allocator
 using TensorOperations: AbstractBackend, DefaultBackend
 using TensorKit
 using OhMyThreads
@@ -172,6 +172,7 @@ function fg(
         g = Grassmann.project(AC′, state.AL[i])
         return rmul(g, state.C[i]')
     end
+    compact_environments!(envs)
     return real(f), gs
 end
 function fg(

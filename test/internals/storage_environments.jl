@@ -8,6 +8,9 @@ using .TestSetup
 using Test, TestExtras
 using MPSKit
 using MPSKit: DiskStorage, MemoryStorage, compact_environments!, inbuffer, recalculate!
+# KrylovKit is not a direct test dependency; reach the solver types through MPSKit
+const GMRES = MPSKit.KrylovKit.GMRES
+const CG = MPSKit.KrylovKit.CG
 using TensorKit
 using TensorKit: ℙ
 using BlockTensorKit
@@ -17,6 +20,10 @@ using Random
 _blocks(t::TensorMap) = (t,)
 _blocks(t::AbstractBlockTensorMap) = collect(nonzero_values(t))
 mapped(envs, ts) = all(t -> all(b -> inbuffer(b, envs.storage.buffer), _blocks(t)), ts)
+mapped(envs) = mapped(envs, envs.GLs) && mapped(envs, envs.GRs)
+# the same state, up to numerical noise
+samestate(ψ, ϕ; atol = 1.0e-8) =
+    isapprox(dot(ψ, ϕ), norm(ψ)^2; atol) && isapprox(norm(ψ), norm(ϕ); atol)
 
 if MPSKit.REFCOUNTED_MMAP
     @testset "finite environments: $name" for (name, alg) in [
@@ -34,7 +41,12 @@ if MPSKit.REFCOUNTED_MMAP
         ψ_disk, envs_disk, = find_groundstate(ψ₀, H, alg, envs₀)
 
         @test envs_disk.storage isa DiskStorage
+        # only `MemoryStorage` caches the prepared halves
+        @test !isnothing(envs_mem.halves)
+        @test isnothing(envs_disk.halves)
+        @test fieldtype(typeof(envs_disk), :halves) === Nothing
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
+        @test samestate(ψ_mem, ψ_disk; atol = 1.0e-6)
         # environments queried after in-place updates agree with freshly computed ones
         fresh = environments(ψ_disk, H, ψ_disk)
         for i in 1:L
@@ -77,19 +89,125 @@ if MPSKit.REFCOUNTED_MMAP
         @test expectation_value(ψ_disk, O, envs_disk) ≈ expectation_value(ψ_mem, O, envs_mem) atol = 1.0e-8
     end
 
-    @testset "time evolution" begin
+    @testset "time evolution: $name" for (name, alg) in
+        ["TDVP" => TDVP(), "TDVP2" => TDVP2(; trunc = truncrank(16))]
         L = 6
         H = transverse_field_ising(; g = 1.5, L)
         ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
-        alg = TDVP()
         ψ_mem = ψ_disk = ψ₀
         envs_mem = environments(ψ₀, H, ψ₀)
         envs_disk = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        @test isnothing(envs_disk.halves)
         for n in 0:2
             ψ_mem, envs_mem = timestep(ψ_mem, H, 0.05 * n, 0.05, alg, envs_mem)
             ψ_disk, envs_disk = timestep(ψ_disk, H, 0.05 * n, 0.05, alg, envs_disk)
+            @test mapped(envs_disk)
         end
-        @test abs(dot(ψ_mem, ψ_disk)) ≈ 1 atol = 1.0e-8
+        @test samestate(ψ_mem, ψ_disk)
+        @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
+    end
+
+    @testset "effective Hamiltonians without prepared halves: $name" for (name, O) in [
+            "MPOHamiltonian" => transverse_field_ising(; g = 1.5, L = 6),
+            "MPO" => FiniteMPO(transverse_field_ising(; g = 1.5, L = 6)),
+        ]
+        L = 6
+        ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^6)
+        envs_mem = environments(ψ, O, ψ)
+        envs_disk = environments(ψ, O, ψ; storage = DiskStorage())
+        @test isnothing(envs_disk.halves)
+        for i in 1:L
+            AC = ψ.AC[i]
+            @test MPSKit.AC_hamiltonian(i, ψ, O, ψ, envs_disk) * AC ≈
+                MPSKit.AC_hamiltonian(i, ψ, O, ψ, envs_mem) * AC
+            @test MPSKit.calc_galerkin(i, ψ, O, ψ, envs_disk; prepare = true) ≈
+                MPSKit.calc_galerkin(i, ψ, O, ψ, envs_mem; prepare = true)
+            compact_environments!(envs_disk)
+        end
+        for i in 1:(L - 1)
+            AC2 = MPSKit.AC2(ψ, i)
+            @test MPSKit.AC2_hamiltonian(i, ψ, O, ψ, envs_disk) * AC2 ≈
+                MPSKit.AC2_hamiltonian(i, ψ, O, ψ, envs_mem) * AC2
+            compact_environments!(envs_disk)
+        end
+    end
+
+    @testset "linear_solve: $name" for (name, alg) in [
+            "DMRGSolve" => DMRGSolve(;
+                solver = GMRES(; tol = 1.0e-12), tol = 1.0e-10, maxiter = 3, verbosity = 0
+            ),
+            "DMRGSolve2" => DMRGSolve2(;
+                solver = GMRES(; tol = 1.0e-12), trunc = truncrank(16), tol = 1.0e-10,
+                maxiter = 3, verbosity = 0
+            ),
+            "LeastSquares" => DMRGSolve(;
+                formulation = LeastSquares(), solver = CG(; tol = 1.0e-12, maxiter = 500),
+                tol = 1.0e-10, maxiter = 3, verbosity = 0
+            ),
+        ]
+        L = 6
+        H = transverse_field_ising(; g = 1.5, L)
+        b = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
+        x₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
+        a₀, a₁ = 2.0 + 2.0im, -1
+
+        x_mem, = linear_solve(x₀, H, b, alg, environments(x₀, H, x₀); a₀, a₁)
+        envs₀ = environments(x₀, H, x₀; storage = DiskStorage())
+        @test !mapped(envs₀)
+        x_disk, envs_disk, = linear_solve(x₀, H, b, alg, envs₀; a₀, a₁)
+        @test envs_disk === envs₀
+        @test mapped(envs_disk)
+        @test samestate(x_mem, x_disk)
+    end
+
+    @testset "approximate: $name, $kind" for (name, alg) in [
+                "DMRG" => DMRG(; maxiter = 3, verbosity = 0),
+                "DMRG2" => DMRG2(; maxiter = 3, verbosity = 0, trunc = truncrank(8)),
+            ], kind in (:operator, :overlap)
+        L = 6
+        ϕ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^6)
+        ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
+        args = kind === :operator ? (transverse_field_ising(; g = 1.5, L), ϕ) : (ϕ,)
+        toapprox = kind === :operator ? args : ϕ
+
+        ψ_mem, = approximate(ψ₀, toapprox, alg, environments(ψ₀, args...))
+        envs₀ = environments(ψ₀, args...; storage = DiskStorage())
+        @test !mapped(envs₀)
+        ψ_disk, envs_disk, = approximate(ψ₀, toapprox, alg, envs₀)
+        @test envs_disk === envs₀
+        @test mapped(envs_disk)
+        @test samestate(ψ_mem, ψ_disk)
+    end
+
+    @testset "environments of a LinearCombination" begin
+        L = 6
+        H₁ = transverse_field_ising(; g = 1.5, L)
+        H₂ = transverse_field_ising(; g = 0.5, L)
+        H = MPSKit.LinearCombination((H₁, H₂), (1.0, 0.5))
+        ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
+        alg = DMRG(; maxiter = 2, verbosity = 0)
+        envs₀ = MPSKit.LazyLincoCache(
+            H, map(O -> environments(ψ₀, O, ψ₀; storage = DiskStorage()), (H₁, H₂))
+        )
+        @test !any(mapped, envs₀.envs)
+        _, envs, = find_groundstate(ψ₀, H, alg, envs₀)
+        @test all(mapped, envs.envs)
+    end
+
+    @testset "other finite sweeps compact: $name" for (name, sweep) in [
+            "OptimalExpand" => (ψ, H, envs) ->
+                changebonds(ψ, H, OptimalExpand(; trunc = truncrank(2)), envs),
+            "SketchedExpand" => (ψ, H, envs) ->
+                changebonds(ψ, H, SketchedExpand(; trunc = truncrank(2)), envs),
+            "GradientGrassmann" => (ψ, H, envs) -> MPSKit.GrassmannMPS.fg(ψ, H, envs),
+        ]
+        L = 6
+        H = transverse_field_ising(; g = 1.5, L)
+        ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
+        envs = environments(ψ, H, ψ; storage = DiskStorage())
+        @test !mapped(envs)
+        sweep(ψ, H, envs)
+        @test mapped(envs)
     end
 
     @testset "quasiparticle environments" begin

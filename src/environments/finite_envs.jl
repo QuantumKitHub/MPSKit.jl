@@ -3,6 +3,10 @@
 
 Environment manager for `FiniteMPS` and `WindowMPS`. This structure is responsible for automatically checking
 if the queried environment is still correctly cached and if not recalculates.
+
+In `MemoryStorage`, the prepared halves of the effective Hamiltonians are cached as well, see
+`lefthalf`. In `DiskStorage` they are not, as they would live on the heap and can be several times
+larger than the environments.
 """
 struct FiniteEnvironments{A, B, C, D, H, S <: EnvironmentStorage} <: AbstractMPSEnvironments
     above::A
@@ -15,7 +19,7 @@ struct FiniteEnvironments{A, B, C, D, H, S <: EnvironmentStorage} <: AbstractMPS
     GLs::Vector{D}
     GRs::Vector{D}
 
-    halves::H # prepared halves of the effective Hamiltonians, see `lefthalf`
+    halves::H # prepared halves of the effective Hamiltonians, see `lefthalf`, or `nothing`
 
     storage::S # where `GLs` and `GRs` live
 end
@@ -41,12 +45,18 @@ function PreparedHalves{L, R, G}(N::Int) where {L, R, G}
 end
 
 """
+    environment_halves(storage::EnvironmentStorage, operator, G, N)
     environment_halves(operator, G, N)
 
-The storage for the prepared halves of the effective Hamiltonians of `operator` on `N` sites
-with environments of type `G`, or `nothing` if `operator` has no prepared halves.
+The cache for the prepared halves of the effective Hamiltonians of `operator` on `N` sites
+with environments of type `G` that are kept in `storage`, or `nothing` if there is none: either
+because `operator` has no prepared halves, or because `storage` is a `DiskStorage`, as the
+halves would take up heap memory that `DiskStorage` is meant to save.
 """
 environment_halves(operator, G, N) = nothing
+environment_halves(::EnvironmentStorage, operator, ::Type{G}, N) where {G} =
+    environment_halves(operator, G, N)
+environment_halves(::DiskStorage, operator, ::Type{G}, N) where {G} = nothing
 
 function initialize_environments(
         below::AbstractFiniteMPS, operator, above, leftstart, rightstart;
@@ -61,7 +71,7 @@ function initialize_environments(
     rightenvs = [i == N ? rightstart : similar_instorage(storage, rightstart) for i in 0:N]
 
     t = similar(below.AL[1])
-    halves = environment_halves(operator, eltype(leftenvs), N)
+    halves = environment_halves(storage, operator, eltype(leftenvs), N)
     return FiniteEnvironments(
         above, operator, fill(t, N), fill(t, N), leftenvs, rightenvs, halves, storage
     )
@@ -134,20 +144,9 @@ function environments(
     )
 end
 
-function compact_environments!(envs::FiniteEnvironments; kwargs...)
-    compacted = compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
-    # the prepared halves may still refer to the previous buffer
-    compacted && reset_halves!(envs.halves)
-    return compacted
-end
-
-reset_halves!(::Nothing) = nothing
-function reset_halves!(halves)
-    for h in (halves.AC, halves.AC2)
-        foreach(x -> fill!(x, nothing), (h.left, h.right, h.lsources, h.rsources))
-    end
-    return nothing
-end
+# only `DiskStorage` compacts, and it does not cache halves that could refer to the previous buffer
+compact_environments!(envs::FiniteEnvironments; kwargs...) =
+    compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
 
 # the environment at `site` was overwritten, so the halves that were prepared from it are stale
 invalidate_lefthalves!(::Nothing, site) = nothing
@@ -245,6 +244,8 @@ Return the prepared half of the effective Hamiltonian of an `N`-site window (`AC
 for `N = 1`, `AC2_hamiltonian` for `N = 2`) that depends only on the left (right) environment
 of `site` for `state`, where `site` is the first (last) site of the window.
 A half is prepared when first queried, and again whenever its environment has been replaced.
+Only available if `has_halves(envs)`; otherwise, for instance in `DiskStorage`, the
+effective Hamiltonians are built from the environments at every local update.
 
 See also [`leftenv`](@ref) and [`rightenv`](@ref).
 """

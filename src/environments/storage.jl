@@ -169,6 +169,10 @@ garbage-collected heap, and lets the operating system page them out under memory
 worthwhile when the environments dominate the memory footprint, and the time spent in garbage
 collection becomes significant, i.e. at large bond dimensions.
 
+Finite environments in `DiskStorage` do not cache the prepared halves of the effective
+Hamiltonians, which would live on the heap and can be several times larger than the environments.
+The halves are instead recomputed at every local update, which trades time for memory.
+
 All tensors are carved out of a single buffer of initially `sizehint` bytes, which never grows in
 place. Tensors that do not fit are allocated on the heap instead, until the next
 [`compact!`](@ref MPSKit.compact!) moves all live tensors to a new buffer that is large enough to hold
