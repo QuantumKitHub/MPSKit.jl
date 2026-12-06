@@ -177,32 +177,6 @@ end
 
 # Infinite system
 # ---------------
-function _init_sketched_C0(C_old::MPSBondTensor, V::ElementarySpace)
-    C₀ = similar(C_old, V ← V)
-    id!(C₀)
-    scale!(C₀, eps(real(scalartype(C_old)))^(3 / 4))
-    for c in intersect(blocksectors(C₀), blocksectors(C_old))
-        b_new = block(C₀, c)
-        b_old = block(C_old, c)
-        m = min(size(b_new, 1), size(b_old, 1))
-        n = min(size(b_new, 2), size(b_old, 2))
-        b_new[1:m, 1:n] .= @view b_old[1:m, 1:n]
-    end
-    return normalize!(C₀)
-end
-
-function _regauge_from_sweep!(ψ::InfiniteMPS, A_src::PeriodicVector, order::Symbol, alg_gauge)
-    makefullrank!(A_src)
-    A = copy.(A_src)
-    ψ.AL .= similar.(A)
-    ψ.AR .= similar.(A)
-    ψ.AC .= similar.(A)
-    C₀ = _init_sketched_C0(ψ.C[0], right_virtualspace(A[end]))
-    gaugefix!(ψ, A, C₀; order = order, alg_gauge.tol, alg_gauge.maxiter)
-    mul!.(ψ.AC, ψ.AL, ψ.C)
-    return ψ
-end
-
 function _sketch_left_2site(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand, envs, allocator)
     AL, _, _ = left_gauge(ψ.AL[i])
     right = ψ.AR[i + 1]
@@ -318,69 +292,15 @@ function changebonds!(
     )
     style in (:three_s, :two_site) || throw(ArgumentError("Unknown SketchedExpand style $style (expected :three_s or :two_site)"))
     allocator = default_allocator(ψ, SerialScheduler())
-    L = length(ψ)
-
-    for i in 1:L
-        Q_L = style === :two_site ? _sketch_left_2site(i, ψ, H, alg, envs, allocator) : _sketch_left_3s(i, ψ, H, alg, envs, allocator)
-        if !isnothing(Q_L) && dim(domain(Q_L)) > 0
-            ψ.AL[i] = catdomain(ψ.AL[i], Q_L)
-            AL_next = ψ.AL[i + 1]
-            AL_next′ = similar(AL_next, right_virtualspace(ψ.AL[i]) ⊗ physicalspace(AL_next) ← right_virtualspace(AL_next))
-            scale!(randn!(AL_next′), noisefactor)
-            ψ.AL[i + 1] = TensorKit.absorb!(AL_next′, AL_next)
-        end
-        # for a single-site unit cell the wrap-around environment is the one that was just
-        # expanded from, which is rebuilt below instead
-        if i < L || (wrap && L > 1)
-            transfer_leftenv!(envs, ψ, H, ψ, i + 1; alg.backend, allocator)
-        end
-    end
-    if wrap && style === :three_s
-        for i in 1:(L - 1)
-            isfullrank(ψ.AL[i]; side = :left) && break
-            Q_L = _sketch_left_3s(i, ψ, H, alg, envs, allocator)
-            if !isnothing(Q_L) && dim(domain(Q_L)) > 0
-                ψ.AL[i] = catdomain(ψ.AL[i], Q_L)
-                AL_next = ψ.AL[i + 1]
-                AL_next′ = similar(AL_next, right_virtualspace(ψ.AL[i]) ⊗ physicalspace(AL_next) ← right_virtualspace(AL_next))
-                scale!(randn!(AL_next′), noisefactor)
-                ψ.AL[i + 1] = TensorKit.absorb!(AL_next′, AL_next)
-            end
-            transfer_leftenv!(envs, ψ, H, ψ, i + 1; alg.backend, allocator)
-        end
-    end
-    _regauge_from_sweep!(ψ, ψ.AL, :LR, alg_gauge)
-    envs = environments(ψ, H, ψ; alg.backend, storage = environment_storage(envs))
-
-    for i in reverse(1:L)
-        Q_R = style === :two_site ? _sketch_right_2site(i, ψ, H, alg, envs, allocator) : _sketch_right_3s(i, ψ, H, alg, envs, allocator)
-        if !isnothing(Q_R) && dim(codomain(Q_R)) > 0
-            ψ.AR[i] = _transpose_front(catcodomain(_transpose_tail(ψ.AR[i]), Q_R))
-            AR_prev = ψ.AR[i - 1]
-            AR_prev′ = similar(AR_prev, left_virtualspace(AR_prev) ⊗ physicalspace(AR_prev) ← left_virtualspace(ψ.AR[i]))
-            scale!(randn!(AR_prev′), noisefactor)
-            ψ.AR[i - 1] = TensorKit.absorb!(AR_prev′, AR_prev)
-        end
-        if i > 1 || (wrap && L > 1)
-            transfer_rightenv!(envs, ψ, H, ψ, i - 1; alg.backend, allocator)
-        end
-    end
-    if wrap && style === :three_s
-        for i in reverse(2:L)
-            isfullrank(ψ.AR[i]; side = :right) && break
-            Q_R = _sketch_right_3s(i, ψ, H, alg, envs, allocator)
-            if !isnothing(Q_R) && dim(codomain(Q_R)) > 0
-                ψ.AR[i] = _transpose_front(catcodomain(_transpose_tail(ψ.AR[i]), Q_R))
-                AR_prev = ψ.AR[i - 1]
-                AR_prev′ = similar(AR_prev, left_virtualspace(AR_prev) ⊗ physicalspace(AR_prev) ← left_virtualspace(ψ.AR[i]))
-                scale!(randn!(AR_prev′), noisefactor)
-                ψ.AR[i - 1] = TensorKit.absorb!(AR_prev′, AR_prev)
-            end
-            transfer_rightenv!(envs, ψ, H, ψ, i - 1; alg.backend, allocator)
-        end
-    end
-    _regauge_from_sweep!(ψ, ψ.AR, :RL, alg_gauge)
-    envs = environments(ψ, H, ψ; alg.backend, storage = environment_storage(envs))
-
-    return ψ, envs
+    sketch_left = style === :two_site ? _sketch_left_2site : _sketch_left_3s
+    sketch_right = style === :two_site ? _sketch_right_2site : _sketch_right_3s
+    propose_left(i, envs, _) = sketch_left(i, ψ, H, alg, envs, allocator)
+    propose_right(i, envs, _) = sketch_right(i, ψ, H, alg, envs, allocator)
+    # the two-site variant does not need the extra sweeps for the wrap-around: its proposals
+    # are made from the full complement of both neighbouring tensors
+    return _two_pass_expand!(
+        ψ, H, envs, propose_left, propose_right;
+        noisefactor, alg_gauge, wrap, wrap_sweeps = wrap && style === :three_s,
+        alg.backend, allocator
+    )
 end

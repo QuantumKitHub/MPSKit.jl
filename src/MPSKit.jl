@@ -38,7 +38,7 @@ export time_evolve, timestep, timestep!, make_time_mpo
 export AlgorithmInfo, convergence_measure
 export TDVP, TDVP2, BUG, WI, WII, TaylorCluster, ClusterExpansion
 export changebonds, changebonds!
-export VUMPSSvdCut, OptimalExpand, SvdCut, RandExpand, SketchedExpand
+export VUMPSSvdCut, OptimalExpand, SvdCut, RandExpand, SketchedExpand, SVD3SExpand
 export NoiseSchedule, FunctionalSchedule, ExponentialDecay, Warmup, DMRG3S
 export Zipup
 export propagator
@@ -171,7 +171,9 @@ include("algorithms/changebonds/optimalexpand.jl")
 include("algorithms/changebonds/vumpssvd.jl")
 include("algorithms/changebonds/svdcut.jl")
 include("algorithms/changebonds/randexpand.jl")
+include("algorithms/changebonds/twopass.jl")
 include("algorithms/changebonds/sketchedexpand.jl")
+include("algorithms/changebonds/svd3sexpand.jl")
 
 include("algorithms/post_expand/post_expand.jl")
 include("algorithms/post_expand/dmrg3s.jl")
