@@ -3,6 +3,17 @@ $(TYPEDEF)
 
 Variational optimization algorithm for uniform matrix product states, based on the combination of DMRG with matrix product state tangent space concepts.
 
+# Environments in `DiskStorage`
+
+The environments of all sites are in use at once, both when the sites are updated in parallel
+(`sequential = false`, the default) and when only the eigensolves run one after the other
+(`parallel = false`). Memory-mapped environments only add overhead there, so by default environments
+that are passed in as [`DiskStorage`](@ref MPSKit.DiskStorage) are copied once into
+[`MemoryStorage`](@ref MPSKit.MemoryStorage) at the start of the algorithm (and a note is logged at
+`verbosity ≥ 2`). The environments that were passed in are not modified, and the environments that
+are returned are the in-memory ones. Set `disk_environments = true` to keep them on disk. With
+`sequential = true` the storage is always kept, since only one site is in use at a time.
+
 # Fields
 
 $(TYPEDFIELDS)
@@ -50,15 +61,19 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
     "update the sites one at a time, regauging the MPS and recalculating the environments after each site"
     sequential::Bool = false
 
+    "keep user-supplied environments in `DiskStorage` even though all sites are used at once, see the docstring"
+    disk_environments::Bool = false
+
     function VUMPS(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
-            finalize::F, backend::B, parallel = true, sequential = false
+            finalize::F, backend::B, parallel = true, sequential = false,
+            disk_environments = false
         ) where {F, B}
         check_miniter(maxiter, miniter)
         check_tol(tol)
         return new{F, B}(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
-            finalize, backend, parallel, sequential
+            finalize, backend, parallel, sequential, disk_environments
         )
     end
 end
@@ -109,6 +124,14 @@ function dominant_eigsolve(
     timeroutput = alg.verbosity > 3 ? TimerOutput("VUMPS") : NoTimerOutput()
     iter = 0
 
+    if !alg.sequential
+        envs = with_verbosity(; alg.verbosity) do
+            in_memory_environments(
+                envs, alg.disk_environments, "VUMPS",
+                "all sites are updated at the same time (`sequential = false`)"
+            )
+        end
+    end
     mps = copy(mps)
     scratch = vumps_scratch(alg, mps)
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator = scratch.serial)

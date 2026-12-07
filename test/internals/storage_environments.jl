@@ -167,7 +167,7 @@ if MPSKit.REFCOUNTED_MMAP
     @testset "infinite environments: sequential = $sequential" for sequential in (false, true)
         H = repeat(transverse_field_ising(; g = 3.0), 3)
         ψ₀ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
-        alg = VUMPS(; verbosity = 0, tol = 1.0e-9, sequential)
+        alg = VUMPS(; verbosity = 0, tol = 1.0e-9, sequential, disk_environments = true)
         ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg)
         envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
         ψ_disk, envs_disk, = find_groundstate(ψ₀, H, alg, envs₀)
@@ -183,10 +183,104 @@ if MPSKit.REFCOUNTED_MMAP
         @test mapped(envs_disk, envs_disk.GRs)
     end
 
+    @testset "algorithms that use all sites at once leave DiskStorage: $name" for (name, mk) in [
+            "VUMPS" => (; kw...) -> VUMPS(; verbosity = 0, tol = 1.0e-9, kw...),
+            "VUMPS, parallel = false" => (; kw...) -> VUMPS(; verbosity = 0, tol = 1.0e-9, parallel = false, kw...),
+            "GradientGrassmann" => (; kw...) -> GradientGrassmann(; verbosity = 0, tol = 1.0e-8, kw...),
+        ]
+        # the test workers may be single-threaded, which selects the serial scheduler
+        old_scheduler = MPSKit.Defaults.scheduler[]
+        MPSKit.Defaults.set_scheduler!(:dynamic)
+        L = 2
+        H = repeat(transverse_field_ising(; g = 3.0), L)
+        ψ₀ = InfiniteMPS(fill(ℂ^2, L), fill(ℂ^8, L))
+        envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, mk(), environments(ψ₀, H, ψ₀))
+        E_mem = sum(expectation_value(ψ_mem, H, envs_mem))
+
+        ψ, envs, = find_groundstate(ψ₀, H, mk(), envs₀)
+        @test envs.storage isa MemoryStorage
+        @test sum(expectation_value(ψ, H, envs)) ≈ E_mem atol = 1.0e-7
+        # the environments that were passed in were not converted in place
+        @test envs₀.storage isa DiskStorage
+        @test envs₀ !== envs
+
+        # opt in
+        ψ, envs, = find_groundstate(ψ₀, H, mk(; disk_environments = true), envs₀)
+        @test envs.storage isa DiskStorage
+        @test sum(expectation_value(ψ, H, envs)) ≈ E_mem atol = 1.0e-7
+
+        # the same environments in memory are used as they are
+        envs_m = environments(ψ₀, H, ψ₀)
+        @test MPSKit.memory_environments(envs_m) === envs_m
+        # the conversion preserves the contents
+        envs_c = MPSKit.memory_environments(envs₀)
+        @test envs_c.storage isa MemoryStorage
+        @test all(i -> envs_c.GLs[i] == envs₀.GLs[i] && envs_c.GRs[i] == envs₀.GRs[i], 1:L)
+        @test !any(i -> envs_c.GLs[i] === envs₀.GLs[i], 1:L)
+        MPSKit.Defaults.set_scheduler!(old_scheduler)
+    end
+
+    @testset "sequential VUMPS and the serial Grassmann scheduler keep DiskStorage" begin
+        H = repeat(transverse_field_ising(; g = 3.0), 2)
+        ψ₀ = InfiniteMPS(fill(ℂ^2, 2), fill(ℂ^8, 2))
+        envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        _, envs, = find_groundstate(ψ₀, H, VUMPS(; verbosity = 0, sequential = true), envs₀)
+        @test envs.storage isa DiskStorage
+
+        old = MPSKit.Defaults.scheduler[]
+        try
+            MPSKit.Defaults.set_scheduler!(:serial)
+            _, envs, = find_groundstate(ψ₀, H, GradientGrassmann(; verbosity = 0), envs₀)
+            @test envs.storage isa DiskStorage
+            MPSKit.Defaults.set_scheduler!(:dynamic)
+            _, envs, = find_groundstate(ψ₀, H, GradientGrassmann(; verbosity = 0), envs₀)
+            @test envs.storage isa MemoryStorage
+        finally
+            MPSKit.Defaults.set_scheduler!(old)
+        end
+    end
+
+    @testset "the move to MemoryStorage is announced at verbosity 2 only" begin
+        H = transverse_field_ising(; g = 3.0)
+        ψ₀ = InfiniteMPS(ℂ^2, ℂ^6)
+        envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        @test_logs (:info, r"DiskStorage") match_mode = :any find_groundstate(
+            ψ₀, H, VUMPS(; verbosity = 2, maxiter = 2), envs₀
+        )
+        @test_logs find_groundstate(ψ₀, H, VUMPS(; verbosity = 0, maxiter = 2), envs₀)
+    end
+
+    @testset "Multiline VUMPS leaves DiskStorage" begin
+        O = convert(MultilineMPO, classical_ising())
+        ψ₀ = convert(MultilineMPS, InfiniteMPS([ℂ^2], [ℂ^4]))
+        envs₀ = environments(ψ₀, O, ψ₀; storage = DiskStorage())
+        _, envs, = leading_boundary(ψ₀, O, VUMPS(; verbosity = 0, maxiter = 5), envs₀)
+        @test all(e -> e.storage isa MemoryStorage, parent(envs))
+        @test all(e -> e.storage isa DiskStorage, parent(envs₀))
+        _, envs, = leading_boundary(
+            ψ₀, O, VUMPS(; verbosity = 0, maxiter = 5, disk_environments = true), envs₀
+        )
+        @test all(e -> e.storage isa DiskStorage, parent(envs))
+    end
+
+    @testset "memory_environments of collections" begin
+        H = transverse_field_ising(; g = 3.0)
+        ψ = InfiniteMPS(ℂ^2, ℂ^4)
+        multiple = MPSKit.MultipleEnvironments([
+            environments(ψ, H, ψ; storage = DiskStorage()), environments(ψ, H, ψ),
+        ])
+        converted = MPSKit.memory_environments(multiple)
+        @test all(e -> e.storage isa MemoryStorage, converted.envs)
+        @test multiple.envs[1].storage isa DiskStorage
+        mem = MPSKit.MultipleEnvironments([environments(ψ, H, ψ)])
+        @test MPSKit.memory_environments(mem) === mem
+    end
+
     @testset "infinite MPO environments" begin
         O = force_planar(classical_ising())
         ψ₀ = InfiniteMPS([ℙ^2], [ℙ^10])
-        alg = VUMPS(; verbosity = 0)
+        alg = VUMPS(; verbosity = 0, disk_environments = true)
         ψ_mem, envs_mem, = leading_boundary(ψ₀, O, alg)
         ψ_disk, envs_disk, = leading_boundary(
             ψ₀, O, alg, environments(ψ₀, O, ψ₀; storage = DiskStorage())
@@ -403,7 +497,7 @@ if MPSKit.REFCOUNTED_MMAP
     @testset "quasiparticle environments" begin
         H = transverse_field_ising(; g = 4.0)
         ψ = InfiniteMPS(ℂ^2, ℂ^8)
-        ψ, envs, = find_groundstate(ψ, H, VUMPS(; verbosity = 0, tol = 1.0e-10))
+        ψ, envs, = find_groundstate(ψ, H, VUMPS(; verbosity = 0, tol = 1.0e-10, disk_environments = true))
         ϕ = LeftGaugedQP(rand, ψ; momentum = 0.3)
 
         qp_mem = environments(ϕ, H, ϕ; lenvs = envs)
@@ -418,7 +512,7 @@ if MPSKit.REFCOUNTED_MMAP
         # the effective Hamiltonian generates the left environments on the fly
         H3 = repeat(H, 3)
         ψ3, envs3, = find_groundstate(
-            InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^8, 3)), H3, VUMPS(; verbosity = 0)
+            InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^8, 3)), H3, VUMPS(; verbosity = 0, disk_environments = true)
         )
         ϕ3 = LeftGaugedQP(rand, ψ3; momentum = 0.7)
         E = MPSKit.effective_excitation_renormalization_energy(H3, ϕ3, envs3, envs3)

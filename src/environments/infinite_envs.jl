@@ -27,6 +27,12 @@ function compact_environments!(envs::InfiniteEnvironments; kwargs...)
     return compact!(envs.storage, tensor_slots(envs.GLs, envs.GRs); kwargs...)
 end
 
+function memory_environments(envs::InfiniteEnvironments)
+    envs.storage isa MemoryStorage && return envs
+    heap(Gs) = PeriodicVector([copy(Gs[i]) for i in eachindex(Gs)])
+    return InfiniteEnvironments(heap(envs.GLs), heap(envs.GRs), MemoryStorage(), EnvironmentScratch())
+end
+
 Base.length(envs::InfiniteEnvironments) = length(envs.GLs)
 
 # `backend`/`allocator` are accepted and ignored here: these environments are already

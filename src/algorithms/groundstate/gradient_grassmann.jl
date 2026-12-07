@@ -20,6 +20,20 @@ with a preconditioner to induce the metric from the Hilbert space inner product.
 - `hasconverged = OptimKit.DefaultHasConverged(tol)`: convergence criterium
 - `shouldstop = OptimKit.DefaultShouldStop(maxiter)`: stopping criterium
 - `backend = Defaults.backend()`: backend for tensor contractions and index manipulations
+- `disk_environments = false`: keep environments in `DiskStorage` when all sites are used at the same time
+
+# Environments in `DiskStorage`
+
+For an infinite state, all environments are recalculated at every gradient evaluation and the
+sites are handled concurrently by the scheduler `Defaults.scheduler[]`. Unless that is the
+`SerialScheduler`, all sites are in use at the same time, which memory-mapped environments
+only slow down. Environments that are passed in as [`DiskStorage`](@ref MPSKit.DiskStorage) are
+then copied once into [`MemoryStorage`](@ref MPSKit.MemoryStorage) at the start of the algorithm
+(and a note is logged at `verbosity ≥ 2`), the environments that were passed in are not modified,
+and the environments that are returned are the in-memory ones. With the `SerialScheduler` the
+sites are visited one after the other, such that the operating system can page out the
+environments of the sites that are not being worked on, and `DiskStorage` is kept. Set
+`disk_environments = true` to keep it regardless. Finite states are never affected.
 
 # Fields
 
@@ -44,6 +58,8 @@ struct GradientGrassmann{O <: OptimKit.OptimizationAlgorithm, F, B} <: Algorithm
     hasconverged
     "function indicating whether the optimization should terminate, of signature `shouldstop(x, f, g, numfg, numiter, t) -> Bool`"
     shouldstop
+    "keep user-supplied environments in `DiskStorage` even if the sites are handled concurrently"
+    disk_environments::Bool
 
     function GradientGrassmann(;
             method = ConjugateGradient, (finalize!) = OptimKit._finalize!,
@@ -51,7 +67,7 @@ struct GradientGrassmann{O <: OptimKit.OptimizationAlgorithm, F, B} <: Algorithm
             verbosity = Defaults.verbosity - 1,
             hasconverged = nothing, # can't set proper default until method is instantiated
             shouldstop = nothing, # can't set proper default until method is instantiated
-            backend = Defaults.backend()
+            backend = Defaults.backend(), disk_environments::Bool = false
         )
         if isa(method, OptimKit.OptimizationAlgorithm)
             # We were given an optimisation method, just use it.
@@ -73,13 +89,13 @@ struct GradientGrassmann{O <: OptimKit.OptimizationAlgorithm, F, B} <: Algorithm
         if isnothing(shouldstop)
             shouldstop = OptimKit.DefaultShouldStop(m.maxiter)
         end
-        return new{typeof(m), typeof(finalize!), typeof(backend)}(m, finalize!, backend, hasconverged, shouldstop)
+        return new{typeof(m), typeof(finalize!), typeof(backend)}(m, finalize!, backend, hasconverged, shouldstop, disk_environments)
     end
 end
 
 function find_groundstate(
-        ψ::S, H, alg::GradientGrassmann, envs::P = environments(ψ, H, ψ)
-    )::Tuple{S, P, AlgorithmInfo} where {S, P}
+        ψ::S, H, alg::GradientGrassmann, envs = environments(ψ, H, ψ)
+    ) where {S}
     !isa(ψ, FiniteMPS) || dim(ψ.C[end]) == 1 ||
         @warn "This is not fully supported - split the mps up in a sum of mps's and optimize separately"
     normalize!(ψ)
@@ -90,6 +106,16 @@ function find_groundstate(
 
     # read the scheduler here rather than in `fg`, so that the allocator it selects is inferable
     scheduler = Defaults.scheduler[]
+
+    # an infinite state with a concurrent scheduler uses the environments of all sites at once
+    if !(ψ isa AbstractFiniteMPS) && !(scheduler isa SerialScheduler)
+        envs = with_verbosity(; verbosity = method_verbosity) do
+            in_memory_environments(
+                envs, alg.disk_environments, "GradientGrassmann",
+                "the sites are handled concurrently (`$(typeof(scheduler))`)"
+            )
+        end
+    end
 
     return _find_groundstate(ψ, H, alg, envs, scheduler, timeroutput, method_verbosity)
 end

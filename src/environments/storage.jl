@@ -169,6 +169,12 @@ garbage-collected heap, and lets the operating system page them out under memory
 worthwhile when the environments dominate the memory footprint, and the time spent in garbage
 collection becomes significant, i.e. at large bond dimensions.
 
+Disk storage is useful when the environments are used one site at a time: finite sweeps and
+sequential [`VUMPS`](@ref) (`sequential = true`). It is not useful when the environments of all
+sites are used at once, as in the default `VUMPS` and in `GradientGrassmann` with a concurrent
+scheduler: there it only adds overhead, so those algorithms by default copy environments from
+`DiskStorage` into `MemoryStorage` (see their keyword `disk_environments`).
+
 Finite environments in `DiskStorage` do not cache the prepared halves of the effective
 Hamiltonians, which would live on the heap and can be several times larger than the environments.
 The halves are instead recomputed at every local update, which trades time for memory.
@@ -519,6 +525,38 @@ function update_slot!(storage::DiskStorage, slots, i, T, x)
     y = slots[i]
     _isinplace_destination(y, T, x) && return transfer_into!(y, T, x)
     return setslot!(storage, slots, i, T(x))
+end
+
+"""
+    memory_environments(envs)
+
+Environments equivalent to `envs`, of which all tensors live on the regular heap, i.e. in
+[`MemoryStorage`](@ref). Environments that are already in memory are returned as they are, without
+copying, so the result may be `envs` itself. Otherwise, the tensors are copied once into a new
+object, which owns a fresh `MemoryStorage` and fresh scratch space, and `envs` is left untouched.
+Collections of environments (`MultilineEnvironments`, `MultipleEnvironments`, `LazyLincoCache`)
+are converted element by element.
+
+Algorithms that use all sites at the same time use this to disregard [`DiskStorage`](@ref), see
+the keyword `disk_environments` of [`VUMPS`](@ref) and [`GradientGrassmann`](@ref).
+"""
+memory_environments(envs) = envs
+
+# `memory_environments` of every element, preserving identity if nothing had to be converted
+function memory_environments_map(elements)
+    new = map(memory_environments, elements)
+    return all(splat(===), zip(new, elements)) ? nothing : new
+end
+
+# Move the environments out of `DiskStorage` for an algorithm that uses all sites at once, unless
+# the user opted in to keeping them there. Announces the conversion at the initialization level.
+function in_memory_environments(envs, disk_environments::Bool, algorithm::AbstractString, reason)
+    disk_environments && return envs
+    envs′ = memory_environments(envs)
+    if envs′ !== envs
+        @info "$algorithm: $reason, so the environments are moved from `DiskStorage` to `MemoryStorage`. Pass `disk_environments = true` to keep them on disk." _group = :mpskit_initialization
+    end
+    return envs′
 end
 
 # Scratch allocators that an environments object keeps between its recalculations, one for each

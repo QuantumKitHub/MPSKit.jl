@@ -13,6 +13,11 @@ function release_outdated_halves!(envs::LazyLincoCache, state, direction, site)
     return foreach(e -> release_outdated_halves!(e, state, direction, site), envs.envs)
 end
 
+function memory_environments(envs::LazyLincoCache)
+    new = memory_environments_map(envs.envs)
+    return isnothing(new) ? envs : LazyLincoCache(envs.operator, Tuple(new))
+end
+
 function compact_environments!(envs::LazyLincoCache; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)
 end

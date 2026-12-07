@@ -115,6 +115,11 @@ Base.convert(::Type{InfiniteEnvironments}, envs::MultilineEnvironments) = only(e
 
 environment_storage(envs::MultilineEnvironments) = environment_storage(parent(envs))
 
+function memory_environments(envs::MultilineEnvironments)
+    new = memory_environments_map(parent(envs))
+    return isnothing(new) ? envs : Multiline(collect(new))
+end
+
 function compact_environments!(envs::MultilineEnvironments; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, parent(envs); init = false)
 end

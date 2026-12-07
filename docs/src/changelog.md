@@ -47,6 +47,14 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   as its Krylov basis vectors; `Arnoldi` and `GMRES` keep heap copies of them as their basis.
 - The compatibility bounds are raised to TensorOperations 5.8 and BlockTensorKit 0.3.21.
 
+- `VUMPS` with `sequential = false` and `GradientGrassmann` with a non-serial scheduler, which use
+  the environments of all sites at once, now copy environments that are passed in as `DiskStorage`
+  into `MemoryStorage` at the start (the passed-in object is left untouched, and the returned
+  environments are the in-memory ones), as memory-mapped environments only add overhead there. Pass
+  `disk_environments = true` to either algorithm to keep `DiskStorage`. Sequential `VUMPS`,
+  `GradientGrassmann` with the `SerialScheduler`, and all finite algorithms are unchanged. The
+  internal `MPSKit.memory_environments` performs the conversion.
+
 ### Deprecated
 
 ### Removed

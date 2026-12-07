@@ -85,6 +85,11 @@ function release_outdated_halves!(envs::MultipleEnvironments, state, direction, 
     return foreach(e -> release_outdated_halves!(e, state, direction, site), envs.envs)
 end
 
+function memory_environments(envs::MultipleEnvironments)
+    new = memory_environments_map(envs.envs)
+    return isnothing(new) ? envs : MultipleEnvironments(collect(new))
+end
+
 function compact_environments!(envs::MultipleEnvironments; kwargs...)
     return mapreduce(e -> compact_environments!(e; kwargs...), |, envs.envs; init = false)
 end
