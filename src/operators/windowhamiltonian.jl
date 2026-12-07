@@ -84,5 +84,5 @@ end
 
 TensorKit.dot(
     bra::WindowMPS, H::WindowMPOHamiltonian, ket::WindowMPS = bra,
-    envs = environments(bra, H, ket)
+    envs = environments(bra, H, ket; storage = MemoryStorage())
 ) = dot(bra.window, H.finite_ham, ket.window, envs)

@@ -62,7 +62,7 @@ environment_halves(::DiskStorage, operator, ::Type{G}, N) where {G} = nothing
 
 function initialize_environments(
         below::AbstractFiniteMPS, operator, above, leftstart, rightstart;
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(below)
     )
     above = above === below ? nothing : above
     N = length(below)
@@ -81,7 +81,7 @@ end
 
 function environments(
         below::FiniteMPS, operator::Union{FiniteMPO, FiniteMPOHamiltonian}, above;
-        leftstart = nothing, rightstart = nothing, storage::EnvironmentStorage = MemoryStorage()
+        leftstart = nothing, rightstart = nothing, storage::EnvironmentStorage = default_storage(below)
     )
     isnothing(leftstart) && (leftstart = finite_leftstart(below, operator, above))
     isnothing(rightstart) && (rightstart = finite_rightstart(below, operator, above))
@@ -104,11 +104,11 @@ function finite_rightstart(below::FiniteMPS{S}, operator, above) where {S}
 end
 function environments(
         below::WindowMPS, operator::Union{InfiniteMPOHamiltonian, InfiniteMPO}, above;
-        lenvs = environments(below.left_gs, operator, below.left_gs),
-        renvs = environments(below.right_gs, operator, below.right_gs),
+        lenvs = environments(below.left_gs, operator, below.left_gs; storage = MemoryStorage()),
+        renvs = environments(below.right_gs, operator, below.right_gs; storage = MemoryStorage()),
         leftstart = copy(lenvs.GLs[1]),
         rightstart = copy(renvs.GRs[end]),
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(below)
     )
     return initialize_environments(below, operator, above, leftstart, rightstart; storage)
 end
@@ -118,9 +118,9 @@ function environments(
         # kwargs: when explicit boundaries are passed (e.g. the squared environments in
         # `squaredenvs`), we must not trigger the infinite fixed-point solve, which need not
         # converge for e.g. `conj(H) * H`.
-        leftstart = copy(environments(below.left_gs, O.left_ham, below.left_gs).GLs[1]),
-        rightstart = copy(environments(below.right_gs, O.right_ham, below.right_gs).GRs[end]),
-        storage::EnvironmentStorage = MemoryStorage()
+        leftstart = copy(environments(below.left_gs, O.left_ham, below.left_gs; storage = MemoryStorage()).GLs[1]),
+        rightstart = copy(environments(below.right_gs, O.right_ham, below.right_gs; storage = MemoryStorage()).GRs[end]),
+        storage::EnvironmentStorage = default_storage(below)
     )
     return initialize_environments(below, O.finite_ham, above, leftstart, rightstart; storage)
 end
@@ -128,7 +128,7 @@ end
 environments(below::S, above::S; kwargs...) where {S <: Union{FiniteMPS, WindowMPS}} =
     environments(below, nothing, above; kwargs...)
 function environments(
-        below::S, ::Nothing, above::S; storage::EnvironmentStorage = MemoryStorage()
+        below::S, ::Nothing, above::S; storage::EnvironmentStorage = default_storage(below)
     ) where {S <: Union{FiniteMPS, WindowMPS}}
     S isa WindowMPS &&
         (above.left_gs == below.left_gs || throw(ArgumentError("left gs differs")))
@@ -141,7 +141,7 @@ end
 
 function environments(
         state::Union{FiniteMPS, WindowMPS}, operator::ProjectionOperator, above = nothing;
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(state)
     )
     @plansor leftstart[-1; -2 -3 -4] := l_LL(operator.ket)[-3; -4] * l_LL(operator.ket)[-1; -2]
     @plansor rightstart[-1; -2 -3 -4] := r_RR(operator.ket)[-1; -2] * r_RR(operator.ket)[-3; -4]

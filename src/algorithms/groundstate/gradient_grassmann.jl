@@ -33,7 +33,7 @@ then copied once into [`MemoryStorage`](@ref MPSKit.MemoryStorage) at the start 
 and the environments that are returned are the in-memory ones. With the `SerialScheduler` the
 sites are visited one after the other, such that the operating system can page out the
 environments of the sites that are not being worked on, and `DiskStorage` is kept. Set
-`disk_environments = true` to keep it regardless. Finite states are never affected.
+`disk_environments = true` to keep it regardless. Default environments that `GradientGrassmann` creates itself follow the same rule (in memory for infinite states with a concurrent scheduler). Finite states are never affected.
 
 # Fields
 
@@ -94,7 +94,7 @@ struct GradientGrassmann{O <: OptimKit.OptimizationAlgorithm, F, B} <: Algorithm
 end
 
 function find_groundstate(
-        ψ::S, H, alg::GradientGrassmann, envs = environments(ψ, H, ψ)
+        ψ::S, H, alg::GradientGrassmann, envs = environments(ψ, H, ψ; storage = grassmann_storage(ψ))
     ) where {S}
     !isa(ψ, FiniteMPS) || dim(ψ.C[end]) == 1 ||
         @warn "This is not fully supported - split the mps up in a sum of mps's and optimize separately"

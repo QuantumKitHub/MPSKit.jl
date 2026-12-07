@@ -45,7 +45,7 @@ function ChepigaAnsatz(;
 end
 
 function excitations(
-        H, alg::ChepigaAnsatz, ψ::FiniteMPS, envs = environments(ψ, H, ψ);
+        H, alg::ChepigaAnsatz, ψ::FiniteMPS, envs = environments(ψ, H, ψ; storage = MemoryStorage());
         sector = leftunit(ψ), num::Int = 1, pos::Int = length(ψ) ÷ 2
     )
     1 ≤ pos ≤ length(ψ) || throw(ArgumentError("invalid position $pos"))
@@ -126,7 +126,7 @@ function ChepigaAnsatz2(;
 end
 
 function excitations(
-        H, alg::ChepigaAnsatz2, ψ::FiniteMPS, envs = environments(ψ, H, ψ);
+        H, alg::ChepigaAnsatz2, ψ::FiniteMPS, envs = environments(ψ, H, ψ; storage = MemoryStorage());
         sector = leftunit(ψ), num::Int = 1, pos::Int = length(ψ) ÷ 2
     )
     1 ≤ pos ≤ length(ψ) - 1 || throw(ArgumentError("invalid position $pos"))

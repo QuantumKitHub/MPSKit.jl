@@ -69,12 +69,12 @@ function excitations(
 end
 function excitations(H, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP, lenvs; num = 1, kwargs...)
     # Infer `renvs` in function body as it depends on `solver`.
-    renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs; kwargs...)
+    renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs; storage = MemoryStorage(), kwargs...)
     return excitations(H, alg, ϕ₀, lenvs, renvs; num, kwargs...)
 end
 function excitations(H, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP; num = 1, kwargs...)
     # Infer `lenvs` in function body as it depends on `solver`.
-    lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; kwargs...)
+    lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; storage = MemoryStorage(), kwargs...)
     return excitations(H, alg, ϕ₀, lenvs; num, kwargs...)
 end
 
@@ -110,8 +110,8 @@ Create and optimize infinite quasiparticle states.
 """
 function excitations(
         H, alg::QuasiparticleAnsatz, momentum::Number, lmps::InfiniteMPS,
-        lenvs = environments(lmps, H, lmps), rmps::InfiniteMPS = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps::InfiniteMPS = lmps,
+        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         sector = leftunit(lmps), kwargs...
     )
     ϕ₀ = LeftGaugedQP(rand, lmps, rmps; sector, momentum)
@@ -119,8 +119,8 @@ function excitations(
 end
 function excitations(
         H, alg::QuasiparticleAnsatz, momenta, lmps,
-        lenvs = environments(lmps, H, lmps), rmps = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps = lmps,
+        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         verbosity = Defaults.verbosity, num = 1,
         sector = leftunit(lmps), parallel = true, kwargs...
     )
@@ -162,8 +162,8 @@ end
 
 function excitations(
         H, alg::QuasiparticleAnsatz, ϕ₀::FiniteQP,
-        lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs),
-        renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs);
+        lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; storage = MemoryStorage()),
+        renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs; storage = MemoryStorage());
         num = 1, storage::EnvironmentStorage = environment_storage((lenvs, renvs))
     )
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
@@ -204,8 +204,8 @@ Create and optimize finite quasiparticle states.
 """
 function excitations(
         H, alg::QuasiparticleAnsatz, lmps::FiniteMPS,
-        lenvs = environments(lmps, H, lmps), rmps::FiniteMPS = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps::FiniteMPS = lmps,
+        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         sector = leftunit(lmps), num = 1, kwargs...
     )
     ϕ₀ = LeftGaugedQP(rand, lmps, rmps; sector)
@@ -256,7 +256,7 @@ function excitations(
         kwargs...
     )
     # Infer `renvs` in function body as it depends on `solver`.
-    renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs; kwargs...)
+    renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs; storage = MemoryStorage(), kwargs...)
     return excitations(H, alg, ϕ₀, lenvs, renvs; kwargs...)
 end
 function excitations(
@@ -264,14 +264,14 @@ function excitations(
         num = 1, kwargs...
     )
     # Infer `lenvs` in function body as it depends on `solver`.
-    lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; kwargs...)
+    lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; storage = MemoryStorage(), kwargs...)
     return excitations(H, alg, ϕ₀, lenvs; num, kwargs...)
 end
 
 function excitations(
         H::MPO, alg::QuasiparticleAnsatz, momentum::Real, lmps::InfiniteMPS,
-        lenvs = environments(lmps, H, lmps), rmps::InfiniteMPS = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps::InfiniteMPS = lmps,
+        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         kwargs...
     )
     multiline_H = convert(MultilineMPO, H)
@@ -293,8 +293,8 @@ end
 
 function excitations(
         H::MultilineMPO, alg::QuasiparticleAnsatz, momentum::Real, lmps::MultilineMPS,
-        lenvs = environments(lmps, H, lmps), rmps = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps = lmps,
+        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         sector = leftunit(lmps), kwargs...
     )
     ϕ₀ = LeftGaugedQP(randn, lmps, rmps; sector, momentum)
@@ -478,7 +478,7 @@ function (H::Multiline{T})(
     return Multiline(map((x, y) -> x(y, alg_environments; kwargs...), parent(H), parent(ϕ)))
 end
 
-function effective_excitation_hamiltonian(H, ϕ, envs = environments(ϕ, H))
+function effective_excitation_hamiltonian(H, ϕ, envs = environments(ϕ, H; storage = MemoryStorage()))
     E₀ = effective_excitation_renormalization_energy(H, ϕ, envs.leftenvs, envs.rightenvs)
     return effective_excitation_hamiltonian(H, ϕ, envs, E₀)
 end
@@ -501,7 +501,7 @@ function effective_excitation_hamiltonian(
 end
 
 function effective_excitation_hamiltonian(
-        H::MultilineMPO, ϕ::MultilineQP, envs = environments(ϕ, H)
+        H::MultilineMPO, ϕ::MultilineQP, envs = environments(ϕ, H; storage = MemoryStorage())
     )
     E₀ = map(
         effective_excitation_renormalization_energy, parent(H), parent(ϕ),

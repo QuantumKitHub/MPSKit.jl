@@ -123,7 +123,7 @@ end
 
 function timestep!(
         ψ::InfiniteMPS, H, t::Number, dt::Number, alg::TDVP,
-        envs::AbstractMPSEnvironments = environments(ψ, H, ψ);
+        envs::AbstractMPSEnvironments = environments(ψ, H, ψ; storage = MemoryStorage());
         leftorthflag = true, imaginary_evolution::Bool = false, normalize::Bool = false
     )
     # `normalize` is accepted for signature uniformity with the finite integrators, but an

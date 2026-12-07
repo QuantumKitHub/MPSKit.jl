@@ -38,6 +38,17 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Changed
 
+- `environments` now constructs its environments in `MPSKit.DiskStorage` by default (a new one for every
+  environments object) wherever that is supported (Julia 1.11 or later on Unix), and in `MemoryStorage`
+  elsewhere. Switch back with `MPSKit.Defaults.set_environment_storage!(:memory)`, the environment variable
+  `MPSKIT_ENV_STORAGE=memory`, or `storage = MemoryStorage()`; see `MPSKit.Defaults.environment_storage`.
+  Scratch files are created lazily and only above `MPSKit.Defaults.environment_threshold` bytes, and a missing or
+  unwritable `MPSKit.Defaults.envdir()` falls back to memory with a warning. Known consequences: finite
+  sweeps with `DiskStorage` do not cache the prepared halves of the effective Hamiltonians, which costs about
+  9-10% of the time and more allocations in `DMRG` and `DMRG2`; a scratch directory on a `tmpfs` gives no memory
+  benefit. Environments that algorithms build for their own temporary use (expectation values, variances,
+  excitations, the default environments of `VUMPS`, `VOMPS`, `GradientGrassmann` with a concurrent scheduler,
+  infinite `TDVP` and infinite bond expansion) stay in memory.
 - The environments of an `InfiniteMPOHamiltonian` allocate less: contributions are accumulated in
   place for the nonzero MPO entries only, identities are no longer materialized as dense tensors,
   intermediates of products of transfer matrices live in the scratch allocator, and `VUMPS`

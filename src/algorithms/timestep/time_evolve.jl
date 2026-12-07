@@ -88,7 +88,7 @@ end
 for (timestep, time_evolve) in zip((:timestep, :timestep!), (:time_evolve, :time_evolve!))
     @eval function $time_evolve(
             ψ, H, t_span::AbstractVector{<:Number}, alg,
-            envs = environments(ψ, H, ψ);
+            envs = algorithm_environments(ψ, H, ψ);
             verbosity::Int = 0, imaginary_evolution::Bool = false, normalize::Bool = false
         )
         state = TimeEvolveState(
@@ -225,7 +225,7 @@ function _timestep_copy(ψ, H, envs, promote::Bool)
         envs′ = only(envs)
     else
         @assert length(envs) == 0 "Invalid signature"
-        envs′ = environments(ψ′, H, ψ′)
+        envs′ = algorithm_environments(ψ′, H, ψ′)
     end
     return ψ′, envs′
 end

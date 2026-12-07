@@ -187,14 +187,14 @@ end
 
 function expectation_value(
         ψ::WindowMPS, H::WindowMPOHamiltonian,
-        envs::AbstractMPSEnvironments = environments(ψ, H)
+        envs::AbstractMPSEnvironments = environments(ψ, H; storage = MemoryStorage())
     )
     return dot(ψ, H, ψ, envs) / norm(ψ)^2
 end
 
 function expectation_value(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian,
-        envs::AbstractMPSEnvironments = environments(ψ, H, ψ)
+        envs::AbstractMPSEnvironments = environments(ψ, H, ψ; storage = MemoryStorage())
     )
     T = TensorOperations.promote_contract(scalartype(ψ), scalartype(H))
     s = zero(T)
@@ -210,7 +210,7 @@ end
 #-----------
 function expectation_value(
         ψ::InfiniteMPS, mpo_pair::Tuple{InfiniteMPO, Pair{Int, <:MPOTensor}},
-        envs::AbstractMPSEnvironments = environments(ψ, first(mpo_pair), ψ)
+        envs::AbstractMPSEnvironments = environments(ψ, first(mpo_pair), ψ; storage = MemoryStorage())
     )
     O_mpo, (site, O) = mpo_pair
     return contract_mpo_expval(ψ.AC[site], envs.GLs[site], O, envs.GRs[site]) /
@@ -279,7 +279,7 @@ function leading_eigenvalue(ψ::InfiniteMPS, O::InfiniteMPO, envs::AbstractMPSEn
 end
 function leading_eigenvalue(
         ψ::InfiniteMultilineMPS, O::InfiniteMultilineMPO,
-        envs::MultilineEnvironments = environments(ψ, O, ψ)
+        envs::MultilineEnvironments = environments(ψ, O, ψ; storage = MemoryStorage())
     )
     #TODO: a true overlap needs the top and bottom fixed points with mixed environments
     return prod(product(1:length(ψ), 1:width(ψ))) do (i, j)
@@ -307,7 +307,7 @@ end
 function expectation_value(ψ::FiniteMPS, H::LinearCombination)
     return sum(((c, op),) -> c * expectation_value(ψ, op), zip(H.coeffs, H.opps))
 end
-function expectation_value(ψ, H::LinearCombination, envs::LazyLincoCache = environments(ψ, H))
+function expectation_value(ψ, H::LinearCombination, envs::LazyLincoCache = environments(ψ, H; storage = MemoryStorage()))
     return sum(
         ((c, op, env),) -> c * expectation_value(ψ, op, env),
         zip(H.coeffs, H.opps, envs.envs)
@@ -318,7 +318,7 @@ end
 # ------------------
 function expectation_value(
         ψ::FiniteMPS, O::ProjectionOperator,
-        envs::FiniteEnvironments = environments(ψ, O, ψ)
+        envs::FiniteEnvironments = environments(ψ, O, ψ; storage = MemoryStorage())
     )
     ens = zeros(scalartype(ψ), length(ψ))
     for i in 1:length(ψ)

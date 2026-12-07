@@ -174,7 +174,7 @@ end
 
 function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SVD3SExpand,
-        envs = environments(ψ, H, ψ; alg.backend); kwargs...
+        envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend); kwargs...
     )
     # the sweeps update the environments, so they work on a copy of those of the caller
     return changebonds!(copy(ψ), H, alg, deepcopy(envs); kwargs...)
@@ -182,7 +182,7 @@ end
 
 function changebonds!(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SVD3SExpand,
-        envs = environments(ψ, H, ψ; alg.backend)
+        envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     propose_left(i, envs, AC) = _svd3s_left(i, ψ, H, alg, envs, AC[i], allocator)

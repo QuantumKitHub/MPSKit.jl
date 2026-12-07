@@ -92,7 +92,7 @@ _environment_args(ϕ) = (ϕ,)
 
 function approximate(
         ψ::AbstractMPS, toapprox::Tuple{<:AbstractMPO, <:AbstractMPS},
-        envs::AbstractMPSEnvironments = environments(ψ, toapprox...);
+        envs::AbstractMPSEnvironments = algorithm_environments(ψ, toapprox...);
         tol = Defaults.tol, maxiter = Defaults.maxiter,
         verbosity = Defaults.verbosity, trunc = nothing
     )
@@ -117,7 +117,7 @@ end
 # implementation in terms of Multiline
 function approximate(
         ψ::InfiniteMPS, toapprox::Tuple{<:InfiniteMPO, <:InfiniteMPS}, algorithm,
-        envs = environments(ψ, toapprox...)
+        envs = algorithm_environments(ψ, toapprox...)
     )
     envs′ = Multiline([envs])
     multi, envs, info = approximate(

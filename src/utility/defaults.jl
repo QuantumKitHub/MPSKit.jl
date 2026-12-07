@@ -8,7 +8,8 @@ module Defaults
 import KrylovKit: GMRES, CG, Arnoldi, Lanczos
 using OhMyThreads
 using ..MPSKit: DynamicTol, AdaptiveKrylov
-using Preferences: @load_preference, @set_preferences!
+import ..MPSKit
+using Preferences: Preferences, @load_preference, @set_preferences!
 using TensorKit: TensorKit
 using TensorOperations: DefaultBackend
 using MatrixAlgebraKit: DefaultAlgorithm, Householder
@@ -161,6 +162,18 @@ function set_buffering!(b::Bool)
     return b
 end
 
+# Looking up a preference is slow compared to the creation of small environments, so the ones that are
+# read at runtime are cached: read on first use, and updated by their setters.
+const ENVDIR_PREFERENCE = Ref{Union{Nothing, String}}(nothing)
+const ENV_STORAGE_PREFERENCE = Ref{Union{Nothing, String}}(nothing)
+function cached_preference(cache::Ref{Union{Nothing, String}}, key::String, default::String)
+    value = cache[]
+    value === nothing || return value
+    value = Preferences.load_preference(@__MODULE__, key, default)::String
+    cache[] = value
+    return value
+end
+
 """
     envdir() -> String
 
@@ -178,7 +191,7 @@ preference otherwise - see [`set_envdir!`](@ref) - and falls back on `tempdir()`
 function envdir()
     dir = get(ENV, "MPSKIT_ENV_DIR", "")
     isempty(dir) || return dir
-    dir = @load_preference("envdir", "")::String
+    dir = cached_preference(ENVDIR_PREFERENCE, "envdir", "")
     return isempty(dir) ? tempdir() : dir
 end
 
@@ -193,7 +206,82 @@ takes effect immediately. The environment variable `MPSKIT_ENV_DIR` takes preced
 """
 function set_envdir!(dir::AbstractString)
     @set_preferences!("envdir" => String(dir))
+    ENVDIR_PREFERENCE[] = String(dir)
     return dir
+end
+
+"""
+    environment_storage_kind() -> Symbol
+
+The kind of storage that [`environment_storage`](@ref) is requested to produce, `:disk` or
+`:memory`.
+
+This is taken from the environment variable `MPSKIT_ENV_STORAGE` if it is set, from the
+`"env_storage"` preference otherwise - see [`set_environment_storage!`](@ref) - and is `:disk` if neither
+is set. Note that `:disk` only has an effect where memory-mapped storage is supported.
+"""
+function environment_storage_kind()
+    kind = get(ENV, "MPSKIT_ENV_STORAGE", "")
+    isempty(kind) && (kind = cached_preference(ENV_STORAGE_PREFERENCE, "env_storage", "disk"))
+    kind = lowercase(strip(kind))
+    kind in ("disk", "memory") ||
+        throw(ArgumentError("invalid environment storage `$kind`, expected `disk` or `memory`"))
+    return Symbol(kind)
+end
+
+"""
+    const environment_threshold
+
+The number of bytes of tensors, below which the default disk storage of [`environment_storage`](@ref)
+keeps the environments on the heap instead of creating a scratch file for them.
+"""
+const environment_threshold = 1 << 20
+
+"""
+    environment_storage() -> EnvironmentStorage
+
+The storage in which [`environments`](@ref) are constructed unless the keyword `storage` says
+otherwise: a fresh [`DiskStorage`](@ref MPSKit.DiskStorage), or [`MemoryStorage`](@ref MPSKit.MemoryStorage)
+where disk storage is not supported (Julia before 1.11, or no Unix system) or switched off.
+
+The default is disk storage, and can be switched off with the environment variable
+`MPSKIT_ENV_STORAGE=memory`, or persistently with [`set_environment_storage!`](@ref)`(:memory)`.
+Every call returns a new object, such that environments never share a storage. The scratch file of
+an environments object is created lazily, and only for environments of more than
+[`environment_threshold`](@ref) bytes; if it cannot be created, for instance because [`envdir`](@ref)
+is missing or not writable, a single warning is logged and the environments stay in memory.
+
+Environments that algorithms construct for their own temporary use (expectation values,
+excitation environments, ...) are always held in memory, and are not affected by this setting.
+For tensors that disk storage cannot hold, such as those on a GPU, environments are held in memory as well.
+
+!!! note
+    Disk storage lets the operating system page environments out under memory pressure, but costs some
+    time, and gives no memory benefit if [`envdir`](@ref) is on a `tmpfs`. See
+    [`MPSKit.DiskStorage`](@ref) for details.
+"""
+function environment_storage()
+    return environment_storage_kind() === :disk && MPSKit.REFCOUNTED_MMAP ?
+        MPSKit.DiskStorage(; threshold = environment_threshold, fallback = true) :
+        MPSKit.MemoryStorage()
+end
+
+"""
+    set_environment_storage!(kind::Union{Symbol, AbstractString})
+
+Set the default storage of environments, see [`environment_storage`](@ref), to `:disk` or `:memory`.
+`set_environment_storage!(:memory)` restores the behavior from before disk storage became the default.
+
+This setting is stored in a `LocalPreferences.toml` file next to the active `Project.toml`, and
+takes effect immediately. The environment variable `MPSKIT_ENV_STORAGE` takes precedence over it.
+"""
+function set_environment_storage!(kind::Union{Symbol, AbstractString})
+    kind = lowercase(String(kind))
+    kind in ("disk", "memory") ||
+        throw(ArgumentError("invalid environment storage `$kind`, expected `disk` or `memory`"))
+    @set_preferences!("env_storage" => kind)
+    ENV_STORAGE_PREFERENCE[] = kind
+    return Symbol(kind)
 end
 
 end

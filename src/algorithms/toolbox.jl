@@ -124,7 +124,7 @@ contractions.
 function variance end
 
 function variance(
-        state::InfiniteMPS, H::InfiniteMPOHamiltonian, envs = environments(state, H, state)
+        state::InfiniteMPS, H::InfiniteMPOHamiltonian, envs = environments(state, H, state; storage = MemoryStorage())
     )
     e_local = map(1:length(state)) do i
         return contract_mpo_expval(
@@ -155,7 +155,7 @@ function variance(state::FiniteQP, H::FiniteMPOHamiltonian, args...)
     return variance(convert(FiniteMPS, state), H)
 end
 
-function variance(state::InfiniteQP, H::InfiniteMPOHamiltonian, envs = environments(state, H))
+function variance(state::InfiniteQP, H::InfiniteMPOHamiltonian, envs = environments(state, H; storage = MemoryStorage()))
     # I remember there being an issue here @gertian?
     istopological(state) &&
         throw(ArgumentError("variance of domain wall excitations is not implemented"))
@@ -175,7 +175,7 @@ function variance(state::InfiniteQP, H::InfiniteMPOHamiltonian, envs = environme
     # TODO: this is probably broken
     E_ex = dot(state, effective_excitation_hamiltonian(H, state, envs))
 
-    rescaled_envs = environments(gs, H_regularized, gs)
+    rescaled_envs = environments(gs, H_regularized, gs; storage = MemoryStorage())
     GL = leftenv(rescaled_envs, 1, gs)
     GR = rightenv(rescaled_envs, 0, gs)
     E_f = @plansor GL[5 3; 1] * gs.C[0][1; 4] * conj(gs.C[0][5; 2]) * GR[4 3; 2]
@@ -187,7 +187,7 @@ function variance(state::InfiniteQP, H::InfiniteMPOHamiltonian, envs = environme
     )
 end
 
-function variance(ψ, H::LazySum, envs = environments(ψ, sum(H), ψ))
+function variance(ψ, H::LazySum, envs = environments(ψ, sum(H), ψ; storage = MemoryStorage()))
     # TODO: avoid throwing error and just compute correct environments
     envs isa MultipleEnvironments &&
         throw(ArgumentError("The environment cannot be Lazy i.e. use environments of sum(H)"))

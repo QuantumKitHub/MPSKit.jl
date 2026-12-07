@@ -72,7 +72,7 @@ function leading_boundary(
 end
 
 function dominant_eigsolve(
-        operator, mps, alg::VOMPS, envs = environments(mps, operator, mps, alg.alg_environments);
+        operator, mps, alg::VOMPS, envs = environments(mps, operator, mps, alg.alg_environments; storage = MemoryStorage());
         which
     )
     @assert which === :LM "VOMPS only supports the LM eigenvalue problem"

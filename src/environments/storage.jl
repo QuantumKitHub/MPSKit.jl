@@ -23,6 +23,10 @@ mutable struct MmapHandle
     @atomic refs::Int
 end
 
+# the number of mappings that are alive, for diagnostics and tests
+const LIVE_MAPPINGS = Threads.Atomic{Int}(0)
+live_mappings() = LIVE_MAPPINGS[]
+
 struct ReleaseMmap
     handle::MmapHandle
 end
@@ -30,6 +34,7 @@ function (r::ReleaseMmap)(_)
     h = r.handle
     if (@atomic h.refs -= 1) == 0
         ccall(:munmap, Cint, (Ptr{Cvoid}, Csize_t), h.ptr, h.len)
+        Threads.atomic_sub!(LIVE_MAPPINGS, 1)
     end
     return nothing
 end
@@ -80,6 +85,7 @@ function MmapStorage(::UndefInitializer, n::Integer; dir::AbstractString = Defau
             rm(path; force = true)
         end
         handle = MmapHandle(ptr, Int(n), 0)
+        Threads.atomic_add!(LIVE_MAPPINGS, 1)
         data = Base.wrap(Array, wrap_mapping(handle, Ptr{UInt8}(ptr), n), (Int(n),))
         return MmapStorage(data, String(dir), handle)
     end
@@ -155,19 +161,32 @@ abstract type EnvironmentStorage end
 """
     MemoryStorage()
 
-Store environment tensors on the regular, garbage-collected heap. This is the default.
+Store environment tensors on the regular, garbage-collected heap.
+
+This is not the default of [`environments`](@ref), which constructs [`DiskStorage`](@ref) where it
+is supported, see [`Defaults.environment_storage`](@ref MPSKit.Defaults.environment_storage). Pass
+`storage = MemoryStorage()` to keep the environments on the heap, or switch the default off with
+`MPSKit.Defaults.set_environment_storage!(:memory)`. Environments that algorithms construct for their
+own temporary use are always in `MemoryStorage`.
 
 See also [`DiskStorage`](@ref).
 """
 struct MemoryStorage <: EnvironmentStorage end
 
 """
-    DiskStorage(; dir = Defaults.envdir(), sizehint = 0)
+    DiskStorage(; dir = Defaults.envdir(), sizehint = 0, threshold = 0, fallback = false)
 
 Store environment tensors in a memory-mapped scratch file in `dir`, which keeps them out of the
 garbage-collected heap, and lets the operating system page them out under memory pressure. This is
 worthwhile when the environments dominate the memory footprint, and the time spent in garbage
 collection becomes significant, i.e. at large bond dimensions.
+
+This is the default storage of [`environments`](@ref) where it is supported, i.e. on Julia 1.11 or
+later on a Unix system, see [`Defaults.environment_storage`](@ref MPSKit.Defaults.environment_storage); elsewhere
+the default silently is [`MemoryStorage`](@ref), while an explicit `DiskStorage()` throws. The default can be
+switched off with `MPSKit.Defaults.set_environment_storage!(:memory)` or the environment variable
+`MPSKIT_ENV_STORAGE=memory`. Each environments object owns its own scratch file, which is only
+created once its tensors are first compacted, so that small problems do not pay for one.
 
 Disk storage is useful when the environments are used one site at a time: finite sweeps and
 sequential [`VUMPS`](@ref) (`sequential = true`). It is not useful when the environments of all
@@ -177,12 +196,21 @@ scheduler: there it only adds overhead, so those algorithms by default copy envi
 
 Finite environments in `DiskStorage` do not cache the prepared halves of the effective
 Hamiltonians, which would live on the heap and can be several times larger than the environments.
-The halves are instead recomputed at every local update, which trades time for memory.
+The halves are instead recomputed at every local update, which trades time for memory: measured
+on finite `DMRG` and `DMRG2` this costs about 9-10% of the run time, and more allocations.
+
+The scratch file is only created when the tensors are first compacted (see
+[`compact!`](@ref MPSKit.compact!)), and not at all as long as all tensors of the environments together
+take up at most `threshold` bytes: they then stay on the heap, such that small problems do not pay for
+a file. Above the threshold, the behavior is the same as without one. With `fallback = true`, a scratch
+file that cannot be created, for instance because `dir` is missing or not writable, causes a single
+warning and the tensors to stay on the heap, rather than an error. The default storage of
+[`environments`](@ref) uses both, see [`Defaults.environment_storage`](@ref MPSKit.Defaults.environment_storage).
 
 All tensors are carved out of memory-mapped buffers, the first of which has `sizehint` bytes. A
 buffer never grows in place: when a tensor does not fit, a new, larger buffer is mapped, and new
 tensors are carved out of that one. Tensors that were allocated earlier keep their buffer alive, so
-they stay valid and never move, and tensors therefore never end up on the heap. As the files are
+they stay valid and never move, and, once a file exists, tensors therefore do not end up on the heap. As the files are
 sparse, only the part of a buffer that is written to takes up memory or disk space, so the
 `sizehint` does not need to be accurate. A [`compact!`](@ref MPSKit.compact!) moves all live
 tensors into a single new buffer that is just large enough to hold them, and releases the others.
@@ -212,18 +240,37 @@ mutable struct DiskStorage <: EnvironmentStorage
     # the buffers that were filled up and replaced by a larger one since the last compaction
     earlier::Vector{BufferAllocator{MmapStorage}}
     const lock::ReentrantLock
+    const threshold::Int # below this many bytes of live tensors, no file is created
+    const fallback::Bool # warn and stay on the heap if the file cannot be created
+    failed::Bool # a file could not be created, and `fallback` is set
 end
 
-function DiskStorage(; dir::AbstractString = Defaults.envdir(), sizehint::Integer = 0)
-    return DiskStorage(
-        mmap_allocator(String(dir), sizehint), String(dir), nothing, 0, BufferAllocator{MmapStorage}[], ReentrantLock()
+function DiskStorage(;
+        dir::AbstractString = Defaults.envdir(), sizehint::Integer = 0,
+        threshold::Integer = 0, fallback::Bool = false
     )
+    buffer = try
+        mmap_allocator(String(dir), sizehint)
+    catch err
+        (fallback && err isa Union{SystemError, Base.IOError}) || rethrow()
+        warn_scratch_failure(dir, err)
+        BufferAllocator{MmapStorage}()
+    end
+    return DiskStorage(
+        buffer, String(dir), nothing, 0, BufferAllocator{MmapStorage}[], ReentrantLock(),
+        threshold, fallback, false
+    )
+end
+
+function warn_scratch_failure(dir, err)
+    @warn "could not create a scratch file in $(repr(dir)) for the environments (`MPSKIT_ENV_DIR`), keeping them in memory" exception = err maxlog = 1
+    return nothing
 end
 
 function mmap_allocator(dir::String, sizehint::Integer)
     buffer = BufferAllocator{MmapStorage}() # empty, does not create a mapping
     # replace the storage even if empty, such that it grows within `dir`
-    buffer.buffer = MmapStorage(undef, TensorOperations._buffersz(sizehint); dir)
+    buffer.buffer = MmapStorage(undef, iszero(sizehint) ? 0 : TensorOperations._buffersz(sizehint); dir)
     return buffer
 end
 
@@ -247,18 +294,19 @@ isoverflowed(storage::DiskStorage) = !isempty(storage.earlier)
 
 # a copy starts out empty: copies of tensors live on the heap until the next compaction of the copy
 function Base.deepcopy_internal(storage::DiskStorage, dict::IdDict)
-    return get!(() -> DiskStorage(; storage.dir), dict, storage)::DiskStorage
+    return get!(() -> DiskStorage(; storage.dir, storage.threshold, storage.fallback), dict, storage)::DiskStorage
 end
 
 # the same holds after serialization, which could not restore the mappings of the buffers, and
 # would only write out their contents
 function Serialization.serialize(s::AbstractSerializer, storage::DiskStorage)
     Serialization.serialize_cycle_header(s, storage) && return nothing
-    Serialization.serialize(s, storage.dir)
+    Serialization.serialize(s, (storage.dir, storage.threshold, storage.fallback))
     return nothing
 end
 function Serialization.deserialize(s::AbstractSerializer, ::Type{DiskStorage})
-    storage = DiskStorage(; dir = Serialization.deserialize(s))
+    dir, threshold, fallback = Serialization.deserialize(s)
+    storage = DiskStorage(; dir, threshold, fallback)
     Serialization.deserialize_cycle(s, storage)
     return storage
 end
@@ -293,8 +341,19 @@ allocate_tensor(::MemoryStorage, ::Type{TT}, V) where {TT} = TT(undef, V)
 function allocate_tensor(storage::DiskStorage, ::Type{TT}, V) where {TT}
     check_diskstorage(TT)
     return lock(storage) do
-        reserve!(storage, scalartype(TT), TensorKit.dim(V))
-        t = TensorOperations.tensoralloc(TT, V, Val(true), storage.buffer)
+        # the first allocation would create the buffer: not for small problems, nor after a failure
+        if length(storage.buffer) == 0 && (storage.failed || storage.threshold > 0)
+            return TT(undef, V)
+        end
+        t = try
+            reserve!(storage, scalartype(TT), TensorKit.dim(V), _nblocks(V))
+            TensorOperations.tensoralloc(TT, V, Val(true), storage.buffer)
+        catch err
+            (storage.fallback && err isa Union{SystemError, Base.IOError}) || rethrow()
+            warn_scratch_failure(storage.dir, err)
+            storage.failed = true
+            return TT(undef, V)
+        end
         storage.live_bytes += data_bytes(t)
         return t
     end
@@ -302,16 +361,21 @@ end
 # Make sure that the current buffer of `storage` has room for `n` elements of type `T`, by starting
 # a new buffer if it does not. The old buffer stays alive through the tensors that were carved out
 # of it. The new buffer at least doubles in size, as only the pages that are written to count.
-function reserve!(storage::DiskStorage, ::Type{T}, n::Integer) where {T}
+function reserve!(storage::DiskStorage, ::Type{T}, n::Integer, nblocks::Integer = 1) where {T}
     buffer = storage.buffer
     alignment = TensorOperations._buffer_alignment(T, buffer)
-    needed = TensorOperations._alignup(Int(buffer.offset), alignment) + n * sizeof(T)
+    # every block of a block tensor is allocated, and padded, separately
+    padding = nblocks * alignment
+    needed = TensorOperations._alignup(Int(buffer.offset), alignment) + n * sizeof(T) + padding
     needed ≤ length(buffer) && return nothing
-    size = max(n * sizeof(T) + alignment, 2 * length(buffer), 1 << 20)
+    size = max(n * sizeof(T) + padding, 2 * length(buffer), 1 << 20)
     storage.buffer = mmap_allocator(storage.dir, size)
     push!(storage.earlier, buffer)
     return nothing
 end
+# the number of blocks that `tensoralloc` allocates separately for a tensor on `V`
+_nblocks(V) = 1
+_nblocks(V::TensorMapSumSpace) = length(BlockTensorKit.eachspace(V))
 # sparse block tensors start out without blocks, and therefore without data to carve out
 function allocate_tensor(
         storage::DiskStorage, ::Type{TT}, V
@@ -432,6 +496,12 @@ function compact!(storage::DiskStorage, slots; force::Bool = false)
             end
         end
 
+        # small problems stay on the heap, and so do all problems after a failure to create a file
+        if length(buffer) == 0 && (storage.failed || (!force && live ≤ storage.threshold))
+            storage.live_bytes = live
+            return false
+        end
+
         used = min(Int(buffer.offset), length(buffer))
         needed = force || isoverflowed(storage) || outside > 0 ||
             2 * (used - occupied) > used
@@ -441,7 +511,14 @@ function compact!(storage::DiskStorage, slots; force::Bool = false)
         end
 
         # move all live tensors to a new buffer
-        newbuffer = mmap_allocator(storage.dir, live)
+        newbuffer = try
+            mmap_allocator(storage.dir, live)
+        catch err
+            (storage.fallback && err isa Union{SystemError, Base.IOError}) || rethrow()
+            warn_scratch_failure(storage.dir, err)
+            storage.failed = true
+            return false
+        end
         # data => relocated block, also for the new data, as block tensors may occur repeatedly
         moved = IdDict{Any, Any}()
         nbytes = 0
@@ -479,6 +556,34 @@ function compact!(storage::DiskStorage, slots; force::Bool = false)
     end
 end
 
+# Default storage
+# ---------------
+# Whether the tensors of `x` (a state or an operator) can be held by a `DiskStorage`
+function supports_diskstorage(x)
+    try
+        A = TensorKit.storagetype(x)
+        return A <: Vector && isbitstype(scalartype(x))
+    catch
+        return false
+    end
+end
+
+# The storage that `environments` of `x` use unless told otherwise: `Defaults.environment_storage()`,
+# which is a new object on every call, unless the tensors cannot be held in a `DiskStorage`.
+default_storage(x) = supports_diskstorage(x) ? Defaults.environment_storage() : MemoryStorage()
+
+# The default environments of an algorithm. Those that use the environments of all sites at once
+# on an infinite state would have to pay for the scratch file without benefit, so they are held in memory.
+algorithm_environments(ψ, args...; kwargs...) =
+    environments(ψ, args...; storage = algorithm_storage(ψ), kwargs...)
+algorithm_storage(ψ::AbstractFiniteMPS) = default_storage(ψ)
+algorithm_storage(ψ) = MemoryStorage()
+
+# `GradientGrassmann` uses all sites at once on infinite states with a concurrent scheduler
+grassmann_storage(ψ) =
+    ψ isa AbstractFiniteMPS || Defaults.scheduler[] isa SerialScheduler ?
+    default_storage(ψ) : MemoryStorage()
+
 # Use in environments
 # -------------------
 # `MemoryStorage` keeps the plain behaviour of rebinding the entries of the environments, while
@@ -488,7 +593,9 @@ end
 # compacted based on the tensors of a single owner, so each environments object gets its own.
 owned_storage(storage::MemoryStorage) = storage
 owned_storage(storage::DiskStorage) =
-    DiskStorage(; storage.dir, sizehint = length(storage.buffer))
+    DiskStorage(;
+        storage.dir, sizehint = length(storage.buffer), storage.threshold, storage.fallback
+    )
 
 # The storage that was requested for existing environments, with which to build the environments
 # that replace or accompany them. Of a collection of environments, which each own their storage,

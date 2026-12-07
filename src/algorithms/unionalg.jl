@@ -27,18 +27,18 @@ function changebonds(state, alg::UnionAlg)
     return state
 end
 
-function changebonds(state, H, alg::UnionAlg, envs = environments(state, H, state))
+function changebonds(state, H, alg::UnionAlg, envs = algorithm_environments(state, H, state))
     state, envs = changebonds(state, H, alg.alg1, envs)
     state, envs = changebonds(state, H, alg.alg2, envs)
     return state, envs
 end
 
-function find_groundstate(state, H, alg::UnionAlg, envs = environments(state, H, state))
+function find_groundstate(state, H, alg::UnionAlg, envs = algorithm_environments(state, H, state))
     state, envs = find_groundstate(state, H, alg.alg1, envs)
     return find_groundstate(state, H, alg.alg2, envs)
 end
 
-function approximate(state, toapprox, alg::UnionAlg, envs = environments(state, toapprox...))
+function approximate(state, toapprox, alg::UnionAlg, envs = algorithm_environments(state, toapprox...))
     state, envs = approximate(state, toapprox, alg.alg1, envs)
     return approximate(state, toapprox, alg.alg2, envs)
 end

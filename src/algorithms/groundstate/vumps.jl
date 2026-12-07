@@ -12,7 +12,10 @@ that are passed in as [`DiskStorage`](@ref MPSKit.DiskStorage) are copied once i
 [`MemoryStorage`](@ref MPSKit.MemoryStorage) at the start of the algorithm (and a note is logged at
 `verbosity ≥ 2`). The environments that were passed in are not modified, and the environments that
 are returned are the in-memory ones. Set `disk_environments = true` to keep them on disk. With
-`sequential = true` the storage is always kept, since only one site is in use at a time.
+`sequential = true` the storage is always kept, since only one site is in use at a time. Since
+`environments` constructs `DiskStorage` by default, environments that you create yourself are
+affected by this; the default environments that `VUMPS` creates itself are in `MemoryStorage`,
+unless `sequential = true`, where they are in the default storage of `environments`.
 
 # Fields
 
@@ -117,7 +120,7 @@ vumps_objective(mps, operator, envs) = expectation_value(mps, operator, envs)
 vumps_objective(mps::MultilineMPS, operator, envs) = leading_eigenvalue(mps, operator, envs)
 
 function dominant_eigsolve(
-        operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments; alg.backend);
+        operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments; storage = alg.sequential ? default_storage(mps) : MemoryStorage(), alg.backend);
         which
     )
     # all sites are used at once: convert disk-backed environments (a fresh binding keeps `envs` unboxed)

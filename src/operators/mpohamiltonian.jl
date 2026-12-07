@@ -1130,7 +1130,7 @@ end
 
 function TensorKit.dot(
         bra::FiniteMPS, H::FiniteMPOHamiltonian, ket::FiniteMPS = bra,
-        envs = environments(bra, H, ket)
+        envs = environments(bra, H, ket; storage = MemoryStorage())
     )
     @assert ket === bra "TBA"
     # find where environments had already been computed

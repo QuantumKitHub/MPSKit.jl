@@ -2,7 +2,7 @@ function leading_boundary(
         state::InfiniteMultilineMPS,
         operator::InfiniteMultilineMPO,
         alg::GradientGrassmann,
-        envs::MultilineEnvironments = environments(state, operator, state; alg.backend)
+        envs::MultilineEnvironments = environments(state, operator, state; storage = grassmann_storage(state), alg.backend)
     )
     # read the scheduler here rather than in `fg`, so that the allocator it selects is inferable
     scheduler = Defaults.scheduler[]

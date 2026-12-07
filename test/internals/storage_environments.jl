@@ -57,7 +57,7 @@ function cached_halves(envs)
 end
 # the effective Hamiltonians built from `envs` agree with those from fresh environments
 function check_effective_hamiltonians(envs, ψ, H)
-    fresh = environments(ψ, H, ψ)
+    fresh = environments(ψ, H, ψ; storage = MemoryStorage())
     for i in 1:length(ψ)
         AC = ψ.AC[i]
         @test MPSKit.AC_hamiltonian(i, ψ, H, ψ, envs) * AC ≈
@@ -72,9 +72,9 @@ function check_effective_hamiltonians(envs, ψ, H)
 end
 # `expectation_value` and `variance` computed from explicitly constructed environments
 function reference_values(ψ, H)
-    E = expectation_value(ψ, H, environments(ψ, H, ψ))
+    E = expectation_value(ψ, H, environments(ψ, H, ψ; storage = MemoryStorage()))
     H² = (H - fill(E / length(H), length(H)))^2
-    return E, real(expectation_value(ψ, H², environments(ψ, H², ψ)))
+    return E, real(expectation_value(ψ, H², environments(ψ, H², ψ; storage = MemoryStorage())))
 end
 # the same state, up to numerical noise
 samestate(ψ, ϕ; atol = 1.0e-8) =
@@ -91,7 +91,7 @@ if MPSKit.REFCOUNTED_MMAP
         D = alg isa DMRG2 ? 2 : 12
         ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^D)
 
-        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg, environments(ψ₀, H, ψ₀))
+        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg, environments(ψ₀, H, ψ₀; storage = MemoryStorage()))
         envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
         ψ_disk, envs_disk, = find_groundstate(ψ₀, H, alg, envs₀)
 
@@ -103,7 +103,7 @@ if MPSKit.REFCOUNTED_MMAP
         @test expectation_value(ψ_disk, H, envs_disk) ≈ expectation_value(ψ_mem, H, envs_mem) atol = 1.0e-8
         @test samestate(ψ_mem, ψ_disk; atol = 1.0e-6)
         # environments queried after in-place updates agree with freshly computed ones
-        fresh = environments(ψ_disk, H, ψ_disk)
+        fresh = environments(ψ_disk, H, ψ_disk; storage = MemoryStorage())
         for i in 1:L
             @test MPSKit.leftenv(envs_disk, i, ψ_disk) ≈ MPSKit.leftenv(fresh, i, ψ_disk)
             @test MPSKit.rightenv(envs_disk, i, ψ_disk) ≈ MPSKit.rightenv(fresh, i, ψ_disk)
@@ -121,7 +121,7 @@ if MPSKit.REFCOUNTED_MMAP
         Vs = [ℂ^1; fill(ℂ^3, L - 1); ℂ^1]
         O = FiniteMPO([rand(T, Vs[i] ⊗ ℂ^2 ← ℂ^2 ⊗ Vs[i + 1]) for i in 1:L])
         ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^5)
-        envs_mem = environments(ψ, O, ψ)
+        envs_mem = environments(ψ, O, ψ; storage = MemoryStorage())
         envs_disk = environments(ψ, O, ψ; storage = DiskStorage())
         for round in 1:3
             # replace the tensors of the state, such that every environment has to be recomputed
@@ -154,7 +154,7 @@ if MPSKit.REFCOUNTED_MMAP
         foreach(g -> fill!(g, NaN), envs.GRs[1:(end - 1)])
         for D in (6, 2)
             ψ = FiniteMPS(rand, T, L, ℂ^2, ℂ^D)
-            envs_mem = environments(ψ, O, ψ)
+            envs_mem = environments(ψ, O, ψ; storage = MemoryStorage())
             for i in 1:L
                 @test MPSKit.leftenv(envs, i, ψ) ≈ MPSKit.leftenv(envs_mem, i, ψ)
             end
@@ -168,7 +168,7 @@ if MPSKit.REFCOUNTED_MMAP
         H = repeat(transverse_field_ising(; g = 3.0), 3)
         ψ₀ = InfiniteMPS(fill(ℂ^2, 3), fill(ℂ^12, 3))
         alg = VUMPS(; verbosity = 0, tol = 1.0e-9, sequential, disk_environments = true)
-        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg)
+        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, alg, environments(ψ₀, H, ψ₀; storage = MemoryStorage()))
         envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
         ψ_disk, envs_disk, = find_groundstate(ψ₀, H, alg, envs₀)
         @test envs_disk.storage isa DiskStorage
@@ -195,7 +195,7 @@ if MPSKit.REFCOUNTED_MMAP
         H = repeat(transverse_field_ising(; g = 3.0), L)
         ψ₀ = InfiniteMPS(fill(ℂ^2, L), fill(ℂ^8, L))
         envs₀ = environments(ψ₀, H, ψ₀; storage = DiskStorage())
-        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, mk(), environments(ψ₀, H, ψ₀))
+        ψ_mem, envs_mem, = find_groundstate(ψ₀, H, mk(), environments(ψ₀, H, ψ₀; storage = MemoryStorage()))
         E_mem = sum(expectation_value(ψ_mem, H, envs_mem))
 
         ψ, envs, = find_groundstate(ψ₀, H, mk(), envs₀)
@@ -211,7 +211,7 @@ if MPSKit.REFCOUNTED_MMAP
         @test sum(expectation_value(ψ, H, envs)) ≈ E_mem atol = 1.0e-7
 
         # the same environments in memory are used as they are
-        envs_m = environments(ψ₀, H, ψ₀)
+        envs_m = environments(ψ₀, H, ψ₀; storage = MemoryStorage())
         @test MPSKit.memory_environments(envs_m) === envs_m
         # the conversion preserves the contents
         envs_c = MPSKit.memory_environments(envs₀)
@@ -247,7 +247,7 @@ if MPSKit.REFCOUNTED_MMAP
         H = repeat(heisenberg_XXX(ComplexF64, SU2Irrep; spin = 1), L)
         Vp = SU2Space(0 => 2, 1 => 2)
         ψ₀ = InfiniteMPS(fill(SU2Space(1 => 1), L), fill(Vp, L))
-        ψm, em, = find_groundstate(ψ₀, H, mkalg(3), environments(ψ₀, H, ψ₀))
+        ψm, em, = find_groundstate(ψ₀, H, mkalg(3), environments(ψ₀, H, ψ₀; storage = MemoryStorage()))
         ψd, ed, = find_groundstate(ψ₀, H, mkalg(3), environments(ψ₀, H, ψ₀; storage = DiskStorage()))
         @test ed.storage isa DiskStorage
         @test mapped(ed)
@@ -294,12 +294,12 @@ if MPSKit.REFCOUNTED_MMAP
         H = transverse_field_ising(; g = 3.0)
         ψ = InfiniteMPS(ℂ^2, ℂ^4)
         multiple = MPSKit.MultipleEnvironments([
-            environments(ψ, H, ψ; storage = DiskStorage()), environments(ψ, H, ψ),
+            environments(ψ, H, ψ; storage = DiskStorage()), environments(ψ, H, ψ; storage = MemoryStorage()),
         ])
         converted = MPSKit.memory_environments(multiple)
         @test all(e -> e.storage isa MemoryStorage, converted.envs)
         @test multiple.envs[1].storage isa DiskStorage
-        mem = MPSKit.MultipleEnvironments([environments(ψ, H, ψ)])
+        mem = MPSKit.MultipleEnvironments([environments(ψ, H, ψ; storage = MemoryStorage())])
         @test MPSKit.memory_environments(mem) === mem
     end
 
@@ -320,7 +320,7 @@ if MPSKit.REFCOUNTED_MMAP
         H = transverse_field_ising(; g = 1.5, L)
         ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
         ψ_mem = ψ_disk = ψ₀
-        envs_mem = environments(ψ₀, H, ψ₀)
+        envs_mem = environments(ψ₀, H, ψ₀; storage = MemoryStorage())
         envs_disk = environments(ψ₀, H, ψ₀; storage = DiskStorage())
         @test isnothing(envs_disk.halves)
         for n in 0:2
@@ -338,7 +338,7 @@ if MPSKit.REFCOUNTED_MMAP
         ]
         L = 6
         ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^6)
-        envs_mem = environments(ψ, O, ψ)
+        envs_mem = environments(ψ, O, ψ; storage = MemoryStorage())
         envs_disk = environments(ψ, O, ψ; storage = DiskStorage())
         @test isnothing(envs_disk.halves)
         for i in 1:L
@@ -377,7 +377,7 @@ if MPSKit.REFCOUNTED_MMAP
         x₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
         a₀, a₁ = 2.0 + 2.0im, -1
 
-        x_mem, = linear_solve(x₀, H, b, alg, environments(x₀, H, x₀); a₀, a₁)
+        x_mem, = linear_solve(x₀, H, b, alg, environments(x₀, H, x₀; storage = MemoryStorage()); a₀, a₁)
         envs₀ = environments(x₀, H, x₀; storage = DiskStorage())
         x_disk, envs_disk, = linear_solve(x₀, H, b, alg, envs₀; a₀, a₁)
         @test envs_disk === envs₀
@@ -395,7 +395,7 @@ if MPSKit.REFCOUNTED_MMAP
         args = kind === :operator ? (transverse_field_ising(; g = 1.5, L), ϕ) : (ϕ,)
         toapprox = kind === :operator ? args : ϕ
 
-        ψ_mem, = approximate(ψ₀, toapprox, alg, environments(ψ₀, args...))
+        ψ_mem, = approximate(ψ₀, toapprox, alg, environments(ψ₀, args...; storage = MemoryStorage()))
         envs₀ = environments(ψ₀, args...; storage = DiskStorage())
         ψ_disk, envs_disk, = approximate(ψ₀, toapprox, alg, envs₀)
         @test envs_disk === envs₀
@@ -577,7 +577,7 @@ if MPSKit.REFCOUNTED_MMAP
         ψ, envs, = find_groundstate(ψ, H, VUMPS(; verbosity = 0, tol = 1.0e-10, disk_environments = true))
         ϕ = LeftGaugedQP(rand, ψ; momentum = 0.3)
 
-        qp_mem = environments(ϕ, H, ϕ; lenvs = envs)
+        qp_mem = environments(ϕ, H, ϕ; lenvs = envs, storage = MemoryStorage())
         qp_disk = environments(ϕ, H, ϕ; lenvs = envs, storage = DiskStorage())
         for i in 1:length(ϕ)
             @test qp_disk.leftBenvs[i] ≈ qp_mem.leftBenvs[i]
@@ -595,7 +595,7 @@ if MPSKit.REFCOUNTED_MMAP
         E = MPSKit.effective_excitation_renormalization_energy(H3, ϕ3, envs3, envs3)
         Heff = MPSKit.EffectiveExcitationHamiltonian(H3, envs3, envs3, E)
         ref = MPSKit.effective_excitation_hamiltonian(
-            H3, ϕ3, environments(ϕ3, H3; lenvs = envs3), E
+            H3, ϕ3, environments(ϕ3, H3; lenvs = envs3, storage = MemoryStorage()), E
         )
         for scheduler in (MPSKit.SerialScheduler(), MPSKit.DynamicScheduler())
             @test norm(Heff(ϕ3; scheduler) - ref) < 1.0e-10 * norm(ref)
@@ -605,7 +605,7 @@ if MPSKit.REFCOUNTED_MMAP
         Hf = transverse_field_ising(; g = 4.0, L)
         ψf, = find_groundstate(FiniteMPS(L, ℂ^2, ℂ^8), Hf, DMRG(; verbosity = 0))
         ϕf = LeftGaugedQP(rand, ψf)
-        qpf_mem = environments(ϕf, Hf)
+        qpf_mem = environments(ϕf, Hf; storage = MemoryStorage())
         qpf_disk = environments(ϕf, Hf; storage = DiskStorage())
         for i in 1:L
             @test qpf_disk.leftBenvs[i] ≈ qpf_mem.leftBenvs[i]
@@ -618,7 +618,7 @@ end
 @testset "serialization leaves out the scratch space" begin
     H = transverse_field_ising(; g = 1.5)
     ψ = InfiniteMPS(ℂ^2, ℂ^8)
-    envs = environments(ψ, H, ψ)
+    envs = environments(ψ, H, ψ; storage = MemoryStorage())
     MPSKit.half_allocators!(envs.scratch, ψ)
     io = IOBuffer()
     serialize(io, envs)
@@ -635,7 +635,7 @@ end
     L = 4
     O = FiniteMPO(transverse_field_ising(; g = 1.5, L))
     ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
-    envs = RecordingEnvironments(environments(ψ, O, ψ), [])
+    envs = RecordingEnvironments(environments(ψ, O, ψ; storage = MemoryStorage()), [])
     backend = MPSKit.DefaultBackend()
     allocator = MPSKit.BufferAllocator()
     f(site, ψ, O, ψ, envs; prepare = false, backend, allocator)
@@ -654,7 +654,7 @@ end
 @testset "SketchedExpand on InfiniteMPS: unit cell $L, style $style" for L in (1, 2), style in (:two_site, :three_s)
     H = repeat(transverse_field_ising(; g = 1.5), L)
     ψ = InfiniteMPS(fill(ℂ^2, L), fill(ℂ^4, L))
-    envs = environments(ψ, H, ψ)
+    envs = environments(ψ, H, ψ; storage = MemoryStorage())
     E = sum(expectation_value(ψ, H, envs))
     ψ′, envs′ = changebonds(ψ, H, SketchedExpand(; trunc = truncrank(2)), envs; style)
     @test dim(left_virtualspace(ψ′, 1)) > 4
@@ -681,7 +681,7 @@ end
     L = 8
     H = transverse_field_ising(; g = 1.5, L)
     ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
-    envs = environments(ψ, H, ψ)
+    envs = environments(ψ, H, ψ; storage = MemoryStorage())
     if alg isa Union{DMRG, DMRG2}
         ψ, envs, = find_groundstate(ψ, H, alg, envs)
     else
@@ -699,7 +699,7 @@ end
     L = 6
     H = LazySum([transverse_field_ising(; g = 1.5, L), transverse_field_ising(; g = 0.5, L)])
     ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
-    ψ, envs, = find_groundstate(ψ, H, DMRG(; maxiter = 2, verbosity = 0), environments(ψ, H, ψ))
+    ψ, envs, = find_groundstate(ψ, H, DMRG(; maxiter = 2, verbosity = 0), environments(ψ, H, ψ; storage = MemoryStorage()))
     @test all(e -> outdated_halves(e, ψ) == 0, envs.envs)
     @test all(e -> cached_halves(e) >= L, envs.envs)
 end
@@ -752,7 +752,7 @@ end
         ϕ.AC[site]
         @test expectation_value(ϕ, H) ≈ E
         @test variance(ϕ, H) ≈ V
-        @test variance(ϕ, H, environments(ϕ, H, ϕ)) ≈ V
+        @test variance(ϕ, H, environments(ϕ, H, ϕ; storage = MemoryStorage())) ≈ V
     end
     for allocator in (MPSKit.DefaultAllocator(), MPSKit.BufferAllocator())
         @test expectation_value(copy(ψ), H; allocator) ≈ E
@@ -771,7 +771,7 @@ end
             LazySum([H₁, H₂]),
         )
         ϕ = copy(ψ)
-        @test expectation_value(copy(ψ), H) ≈ expectation_value(ϕ, H, environments(ϕ, H))
+        @test expectation_value(copy(ψ), H) ≈ expectation_value(ϕ, H, environments(ϕ, H; storage = MemoryStorage()))
     end
     H = LazySum([H₁, H₂])
     @test variance(copy(ψ), H) ≈ last(reference_values(copy(ψ), sum(H)))
@@ -795,7 +795,7 @@ if MPSKit.REFCOUNTED_MMAP
             H = transverse_field_ising(ComplexF64, Z2Irrep; g = 1.2)
             ψ₀ = InfiniteMPS([Z2Space(0 => 1, 1 => 1)], [Z2Space(0 => 6, 1 => 6)])
         end
-        envs_mem = environments(ψ₀, H, ψ₀)
+        envs_mem = environments(ψ₀, H, ψ₀; storage = MemoryStorage())
         envs_disk = environments(ψ₀, H, ψ₀; storage = DiskStorage())
         ψ_mem, ψ_disk = copy(ψ₀), copy(ψ₀)
         for step in 1:3
@@ -853,7 +853,7 @@ if MPSKit.REFCOUNTED_MMAP
 
     @testset "excitation Hamiltonian environments: $kind" for kind in (:finite, :infinite, :statmech)
         H, ψ, ϕ = quasiparticle_setup(kind)
-        lenvs_mem = environments(ψ, H, ψ)
+        lenvs_mem = environments(ψ, H, ψ; storage = MemoryStorage())
         lenvs_disk = environments(ψ, H, ψ; storage = DiskStorage())
         compact_environments!(lenvs_disk)
         alg_env = QuasiparticleAnsatz().alg_environments
@@ -904,7 +904,7 @@ if MPSKit.REFCOUNTED_MMAP
     @testset "excitations: DiskStorage equals MemoryStorage: $kind" for kind in (:finite, :infinite, :statmech)
         H, ψ, ϕ = quasiparticle_setup(kind)
         alg = QuasiparticleAnsatz(; tol = 1.0e-10)
-        lenvs_mem = environments(ψ, H, ψ)
+        lenvs_mem = environments(ψ, H, ψ; storage = MemoryStorage())
         lenvs_disk = environments(ψ, H, ψ; storage = DiskStorage())
         if kind === :finite
             E_mem, = excitations(H, alg, ϕ, lenvs_mem)
@@ -932,7 +932,7 @@ if MPSKit.REFCOUNTED_MMAP
     @testset "full quasiparticle environments in DiskStorage give the same effective Hamiltonian" begin
         H, ψ, ϕ = quasiparticle_setup(:infinite)
         lenvs = environments(ψ, H, ψ; storage = DiskStorage())
-        qp_mem = environments(ϕ, H; lenvs, renvs = lenvs)
+        qp_mem = environments(ϕ, H; lenvs, renvs = lenvs, storage = MemoryStorage())
         qp_disk = environments(ϕ, H; lenvs, renvs = lenvs, storage = DiskStorage())
         @test qp_mem.storage isa MemoryStorage
         @test qp_disk.storage isa DiskStorage

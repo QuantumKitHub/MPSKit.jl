@@ -164,10 +164,10 @@ function changebond!(
     return ψ
 end
 
-changebonds(ψ::AbstractFiniteMPS, H, alg::SketchedExpand, envs = environments(ψ, H, ψ)) =
+changebonds(ψ::AbstractFiniteMPS, H, alg::SketchedExpand, envs = environments(ψ, H, ψ; storage = MemoryStorage())) =
     changebonds!(copy(ψ), H, alg, envs)
 
-function changebonds!(ψ::AbstractFiniteMPS, H, alg::SketchedExpand, envs = environments(ψ, H, ψ))
+function changebonds!(ψ::AbstractFiniteMPS, H, alg::SketchedExpand, envs = environments(ψ, H, ψ; storage = MemoryStorage()))
     for i in 1:(length(ψ) - 1)
         changebond!(i, Val(:right), ψ, H, alg, envs)
     end
@@ -276,7 +276,7 @@ end
 
 function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand,
-        envs = environments(ψ, H, ψ; alg.backend); kwargs...
+        envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend); kwargs...
     )
     # the sweeps update the environments, so they work on a copy of those of the caller
     return changebonds!(copy(ψ), H, alg, deepcopy(envs); kwargs...)
@@ -284,7 +284,7 @@ end
 
 function changebonds!(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand,
-        envs = environments(ψ, H, ψ; alg.backend);
+        envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend);
         style::Symbol = :three_s,
         noisefactor::Real = eps(real(scalartype(ψ)))^(3 / 4),
         alg_gauge = Defaults.alg_gauge(; dynamic_tols = false),

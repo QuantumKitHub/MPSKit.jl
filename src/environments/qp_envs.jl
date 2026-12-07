@@ -41,6 +41,8 @@ end
 InfiniteQPEnvironments(leftBenvs, rightBenvs, leftenvs, rightenvs) =
     InfiniteQPEnvironments(leftBenvs, rightBenvs, leftenvs, rightenvs, MemoryStorage())
 
+environment_storage(envs::Union{RightQPEnvironments, InfiniteQPEnvironments}) = envs.storage
+
 function compact_environments!(envs::InfiniteQPEnvironments; kwargs...)
     # `leftenvs` and `rightenvs` own their storage
     return compact!(envs.storage, tensor_slots(envs.leftBenvs, envs.rightBenvs); kwargs...)
@@ -57,9 +59,10 @@ end
 
 function environments(
         exci::Union{InfiniteQP, MultilineQP}, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian, MultilineMPO}, above = exci;
-        lenvs = environments(exci.left_gs, operator, exci.left_gs), renvs = istopological(exci) ? environments(exci.right_gs, operator, exci.right_gs) : lenvs,
+        lenvs = environments(exci.left_gs, operator, exci.left_gs; storage = MemoryStorage()),
+        renvs = istopological(exci) ? environments(exci.right_gs, operator, exci.right_gs; storage = MemoryStorage()) : lenvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        storage::EnvironmentStorage = MemoryStorage(), kwargs...
+        storage::EnvironmentStorage = default_storage(exci), kwargs...
     )
     # `backend` and `scheduler` are named explicitly so that they are not swept into
     # `environment_alg`'s keyword arguments, which describe the linear solver. Same
@@ -71,7 +74,7 @@ end
 function environments(
         qp::MultilineQP, operator::MultilineMPO, above, alg; lenvs, renvs = lenvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(qp)
     )
     (rows = size(qp, 1)) == size(operator, 1) || throw(ArgumentError("Incompatible sizes"))
     envs = map(1:rows) do row
@@ -144,7 +147,7 @@ _half_allocator(exci, allocators, half) = allocators[half]
 function environments(
         exci::InfiniteQP, H::InfiniteMPOHamiltonian, above, alg; lenvs, renvs = lenvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        allocators = nothing, envs = nothing, storage::EnvironmentStorage = MemoryStorage()
+        allocators = nothing, envs = nothing, storage::EnvironmentStorage = default_storage(exci)
     )
     solver = resolve_environment_solver(alg, exci, H, exci)
     envs = _qp_benvs(exci, H, lenvs, renvs, envs, storage)
@@ -260,10 +263,10 @@ end
 
 function environments(
         exci::FiniteQP, H::FiniteMPOHamiltonian, above = exci, alg = nothing;
-        lenvs = environments(exci.left_gs, H, exci.left_gs),
-        renvs = istopological(exci) ? environments(exci.right_gs, H, exci.right_gs) : lenvs,
+        lenvs = environments(exci.left_gs, H, exci.left_gs; storage = MemoryStorage()),
+        renvs = istopological(exci) ? environments(exci.right_gs, H, exci.right_gs; storage = MemoryStorage()) : lenvs,
         backend::AbstractBackend = DefaultBackend(), allocators = nothing, envs = nothing,
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(exci)
     )
     # the sweeps below are serial, so a single allocator serves the whole chain
     allocator = _half_allocator(exci, allocators, 1)
@@ -323,7 +326,7 @@ end
 function environments(
         exci::InfiniteQP, O::InfiniteMPO, above, alg; lenvs, renvs,
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        allocators = nothing, envs = nothing, storage::EnvironmentStorage = MemoryStorage()
+        allocators = nothing, envs = nothing, storage::EnvironmentStorage = default_storage(exci)
     )
     istopological(exci) &&
         @warn "there is a phase ambiguity in topologically nontrivial statmech excitations"

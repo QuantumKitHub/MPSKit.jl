@@ -12,6 +12,20 @@ abstract type AbstractMPSEnvironments end
 Construct the environments for the `operator` sandwiched between the states `below` (bra) and `above` (ket).
 The keyword arguments or `alg` struct can be used to control the settings needed for computing the environments.
 
+# Storage
+
+By default the environment tensors are stored in memory-mapped scratch files in
+[`Defaults.envdir`](@ref MPSKit.Defaults.envdir), i.e. in [`DiskStorage`](@ref MPSKit.DiskStorage), where
+that is supported (Julia 1.11 or later on Unix); elsewhere, and for tensors that cannot be mapped, they are
+held in [`MemoryStorage`](@ref MPSKit.MemoryStorage). Use the keyword `storage` to choose, e.g.
+`storage = MemoryStorage()`, or switch the default off with `MPSKit.Defaults.set_environment_storage!(:memory)`
+or `MPSKIT_ENV_STORAGE=memory`, see [`Defaults.environment_storage`](@ref MPSKit.Defaults.environment_storage).
+Known consequences: finite sweeps do not cache the prepared halves of the effective Hamiltonians in
+`DiskStorage`, which costs about 9-10% of the time (and more allocations) in `DMRG` and `DMRG2`, and a scratch directory on a
+`tmpfs` gives no memory benefit. Environments that algorithms construct for their own temporary use, such as for
+`expectation_value`, `variance` and excitations, and the default environments of algorithms that use all sites at once
+(`VUMPS`, `GradientGrassmann` with concurrent scheduler), are held in memory.
+
 The two-argument form `environments(below, above)` (with two states) constructs the overlap environments, i.e. the operator-free environments between the bra `below` and the ket `above`.
 
 !!! note

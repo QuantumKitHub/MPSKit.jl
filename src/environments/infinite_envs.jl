@@ -45,7 +45,7 @@ function environments(
         below::InfiniteMPS, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian}, above;
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        storage::EnvironmentStorage = MemoryStorage(), kwargs...
+        storage::EnvironmentStorage = default_storage(below), kwargs...
     )
     # `backend`, `scheduler` and `storage` are named explicitly so that they are not swept into
     # `environment_alg`'s keyword arguments, which describe the linear solver.
@@ -57,7 +57,7 @@ function environments(
         alg;
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), scheduler = Defaults.scheduler[],
-        storage::EnvironmentStorage = MemoryStorage()
+        storage::EnvironmentStorage = default_storage(below)
     )
     GLs, GRs = initialize_environments(below, operator, above)
     envs = InfiniteEnvironments(GLs, GRs, storage)

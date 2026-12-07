@@ -47,7 +47,7 @@ end
 
 # Simple wrapper to convert between diffrent type of InifniteMPS.
 function changebonds(
-        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ; alg.backend)
+        ψ::InfiniteMPS, operator::InfiniteMPO, alg::OptimalExpand, envs = environments(ψ, operator, ψ; storage = MemoryStorage(), alg.backend)
     )
     ψ′, envs′ = changebonds(
         convert(MultilineMPS, ψ), convert(MultilineMPO, operator), alg, Multiline([envs])
@@ -57,7 +57,7 @@ end
 
 function changebonds(
         ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::OptimalExpand,
-        envs = environments(ψ, H, ψ; alg.backend)
+        envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     T = eltype(ψ.AL)
@@ -86,7 +86,7 @@ function changebonds(
 end
 
 function changebonds(
-        ψ::InfiniteMultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; alg.backend)
+        ψ::InfiniteMultilineMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; storage = MemoryStorage(), alg.backend)
     )
     allocator = default_allocator(ψ, SerialScheduler())
     TL = eltype(ψ.AL)
@@ -204,10 +204,10 @@ function expand_from_projection!(
     return ψ
 end
 
-changebonds(ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ)) =
+changebonds(ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; storage = MemoryStorage())) =
     changebonds!(copy(ψ), H, alg, envs)
 
-function changebonds!(ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ))
+function changebonds!(ψ::AbstractFiniteMPS, H, alg::OptimalExpand, envs = environments(ψ, H, ψ; storage = MemoryStorage()))
     for i in 1:(length(ψ) - 1)
         changebond!(i, Val(:right), ψ, H, alg, envs)
     end

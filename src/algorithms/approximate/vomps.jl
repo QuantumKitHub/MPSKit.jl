@@ -15,7 +15,7 @@ Base.@deprecate(
 
 function approximate(
         mps::MultilineMPS, toapprox::Tuple{<:MultilineMPO, <:MultilineMPS}, alg::VOMPS,
-        envs = environments(mps, toapprox...)
+        envs = environments(mps, toapprox...; storage = MemoryStorage())
     )
     return _approximate_vomps(mps, toapprox, alg, envs)
 end

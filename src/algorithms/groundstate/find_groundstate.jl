@@ -71,7 +71,7 @@ julia> round(real(expectation_value(ψ, H)); digits = 4)
 ```
 """
 function find_groundstate(
-        ψ::AbstractMPS, H, envs::AbstractMPSEnvironments = environments(ψ, H, ψ);
+        ψ::AbstractMPS, H, envs::AbstractMPSEnvironments = algorithm_environments(ψ, H, ψ);
         tol = Defaults.tol, maxiter = Defaults.maxiter,
         verbosity = Defaults.verbosity, trunc = nothing
     )

@@ -146,7 +146,7 @@ fg_scratch(state::FiniteMPS) = [default_allocator(state, SerialScheduler())]
 fg_scratch(state) = [default_allocator(state, SerialScheduler()) for _ in 1:length(state.AL)]
 
 """
-    fg(state, operator, envs = environments(state, operator, state); kwargs...)
+    fg(state, operator, envs = environments(state, operator, state; storage = MemoryStorage()); kwargs...)
 
 Compute the cost function and the tangent vector with respect to the `AL` parameters of the state.
 
@@ -156,7 +156,7 @@ that the allocator it selects is inferable.
 """
 function fg(
         state::FiniteMPS, operator::Union{O, LazySum{O}},
-        envs::AbstractMPSEnvironments = environments(state, operator, state);
+        envs::AbstractMPSEnvironments = environments(state, operator, state; storage = MemoryStorage());
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         # accepted for interface uniformity, but unused: this gradient is serial regardless
@@ -177,7 +177,7 @@ function fg(
 end
 function fg(
         state::InfiniteMPS, operator::Union{O, LazySum{O}},
-        envs::AbstractMPSEnvironments = environments(state, operator, state);
+        envs::AbstractMPSEnvironments = environments(state, operator, state; storage = MemoryStorage());
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
@@ -201,7 +201,7 @@ function fg(
 end
 function fg(
         state::InfiniteMPS, operator::Union{O, LazySum{O}},
-        envs::AbstractMPSEnvironments = environments(state, operator, state);
+        envs::AbstractMPSEnvironments = environments(state, operator, state; storage = MemoryStorage());
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
@@ -225,7 +225,7 @@ function fg(
 end
 function fg(
         state::MultilineMPS, operator::MultilineMPO,
-        envs::MultilineEnvironments = environments(state, operator, state);
+        envs::MultilineEnvironments = environments(state, operator, state; storage = MemoryStorage());
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(),
         scheduler::Scheduler = MPSKit.Defaults.scheduler[],
@@ -283,7 +283,7 @@ end
 
 # utility test function
 function optimtest(
-        ψ, O, envs = environments(ψ, O, ψ);
+        ψ, O, envs = environments(ψ, O, ψ; storage = MemoryStorage());
         alpha = -0.1:0.001:0.1, retract = retract, inner = inner
     )
     _fg(x) = fg(x, O, envs)
