@@ -57,6 +57,10 @@ function rightenv(envs::InfiniteQPEnvironments, site::Int, state; kwargs...)
     return rightenv(envs.rightenvs, site, state; kwargs...)
 end
 
+# Quasiparticle environments follow the ground state in whether they can be held by a `DiskStorage`
+supports_diskstorage(x::QP) = supports_diskstorage(x.left_gs)
+supports_diskstorage(x::MultilineQP) = supports_diskstorage(x.data[1])
+
 function environments(
         exci::Union{InfiniteQP, MultilineQP}, operator::Union{InfiniteMPO, InfiniteMPOHamiltonian, MultilineMPO}, above = exci;
         lenvs = environments(exci.left_gs, operator, exci.left_gs; storage = MemoryStorage()),

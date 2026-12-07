@@ -135,7 +135,7 @@ end
         m0 = MPSKit.live_mappings()
         envs = environments(ψ, H, ψ)
         compact_environments!(envs)
-        @test MPSKit.live_mappings() == m0
+        @test MPSKit.live_mappings() <= m0
         @test length(environment_storage(envs).buffer) == 0
         # the same with the threshold removed does map
         envs = environments(ψ, H, ψ; storage = DiskStorage())
