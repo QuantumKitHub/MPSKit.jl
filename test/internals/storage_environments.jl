@@ -241,6 +241,32 @@ if MPSKit.REFCOUNTED_MMAP
         end
     end
 
+    @testset "IDMRG keeps DiskStorage environments in the buffer: $name, unit cell $L" for name in ("IDMRG", "IDMRG2"), L in (2, 3)
+        mkalg(n) = name == "IDMRG" ? IDMRG(; verbosity = 0, maxiter = n, miniter = n, tol = 1.0e-14) :
+            IDMRG2(; verbosity = 0, maxiter = n, miniter = n, tol = 1.0e-14, trunc = truncrank(24))
+        H = repeat(heisenberg_XXX(ComplexF64, SU2Irrep; spin = 1), L)
+        Vp = SU2Space(0 => 2, 1 => 2)
+        ψ₀ = InfiniteMPS(fill(SU2Space(1 => 1), L), fill(Vp, L))
+        ψm, em, = find_groundstate(ψ₀, H, mkalg(3), environments(ψ₀, H, ψ₀))
+        ψd, ed, = find_groundstate(ψ₀, H, mkalg(3), environments(ψ₀, H, ψ₀; storage = DiskStorage()))
+        @test ed.storage isa DiskStorage
+        @test mapped(ed)
+        @test expectation_value(ψd, H, ed) ≈ expectation_value(ψm, H, em) atol = 1.0e-10
+        name == "IDMRG2" && @test any(i -> dim(left_virtualspace(ψd, i)) > dim(Vp), 1:L) # bond growth
+
+        # the environments right after every iteration, before the final recalculation
+        envs = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        it = MPSKit.IterativeSolver(mkalg(3), MPSKit.IDMRGState(
+            copy(ψ₀), H, envs, 0, 1.0, zeros(L), 0.0, MPSKit.NoTimerOutput(),
+            MPSKit.default_allocator(ψ₀, MPSKit.SerialScheduler())
+        ))
+        for _ in 1:3
+            iterate(it, it.state)
+            @test mapped(it.state.envs)
+            @test !MPSKit.isoverflowed(it.state.envs.storage)
+        end
+    end
+
     @testset "the move to MemoryStorage is announced at verbosity 2 only" begin
         H = transverse_field_ising(; g = 3.0)
         ψ₀ = InfiniteMPS(ℂ^2, ℂ^6)

@@ -79,6 +79,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   every sweep of finite `linear_solve` and of the finite `DMRG`/`DMRG2` approximation, after finite
   `changebonds!` with `OptimalExpand` or `SketchedExpand`, after every finite `GradientGrassmann`
   gradient, and for the environments of a `LinearCombination` (`LazyLincoCache`).
+- `IDMRG` and `IDMRG2` compact `DiskStorage` environments after every iteration. A sweep that
+  changes a bond space (always the case for `IDMRG2` with growing bonds, and for `IDMRG` when the
+  initial state has other bond spaces than the result) replaces environment tensors, which
+  previously left them on the heap until the final recalculation.
 - `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
   projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
   rejects as boxed captures. They are now computed one after the other within each site, as in the

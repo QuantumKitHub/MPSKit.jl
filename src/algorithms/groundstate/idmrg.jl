@@ -7,6 +7,13 @@ Single site infinite DMRG algorithm for finding the dominant eigenvector.
 
 $(TYPEDFIELDS)
 
+# Environments
+
+The environments may be stored with [`DiskStorage`](@ref MPSKit.DiskStorage), by passing them as
+`envs = environments(mps, operator, mps; storage = DiskStorage())`. A sweep only touches the environments
+of one or two sites at a time, so idle environments can be paged out, and they are compacted into the
+memory-mapped buffer after every iteration. The results are identical to those with `MemoryStorage`.
+
 # See also
 
 Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_boundary`](@ref), and [`approximate`](@ref).
@@ -50,6 +57,13 @@ Two-site infinite DMRG algorithm for finding the dominant eigenvector.
 # Fields
 
 $(TYPEDFIELDS)
+
+# Environments
+
+The environments may be stored with [`DiskStorage`](@ref MPSKit.DiskStorage), by passing them as
+`envs = environments(mps, operator, mps; storage = DiskStorage())`. A sweep only touches the environments
+of one or two sites at a time, so idle environments can be paged out, and they are compacted into the
+memory-mapped buffer after every iteration. The results are identical to those with `MemoryStorage`.
 
 # See also
 
@@ -177,6 +191,10 @@ function Base.iterate(
     timeroutput = state.timeroutput
     ϵ_truncs = zero(state.truncation_errors) # fresh each sweep, filled by the sweep itself
     mps, envs, C_old, E_new = @timeit timeroutput "localupdate" localupdate_step!(it, state, ϵ_truncs)
+
+    # a sweep that changes bond spaces leaves replaced environment tensors on the heap; move
+    # them back into the buffer of DiskStorage (this is cheap, and a no-op for MemoryStorage)
+    @timeit timeroutput "compact_envs" compact_environments!(envs)
 
     # error criterion
     ϵ = bond_change(C_old, mps.C[0])
