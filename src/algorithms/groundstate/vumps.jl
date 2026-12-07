@@ -120,18 +120,21 @@ function dominant_eigsolve(
         operator, mps, alg::VUMPS, envs = environments(mps, operator, mps, alg.alg_environments; alg.backend);
         which
     )
+    # all sites are used at once: convert disk-backed environments (a fresh binding keeps `envs` unboxed)
+    envs_in = alg.sequential ? envs : with_verbosity(; alg.verbosity) do
+        in_memory_environments(
+            envs, alg.disk_environments, "VUMPS",
+            "all sites are updated at the same time (`sequential = false`)"
+        )
+    end
+    return _dominant_eigsolve(operator, mps, alg, envs_in; which)
+end
+
+function _dominant_eigsolve(operator, mps, alg::VUMPS, envs; which)
     log = IterLog(alg)
     timeroutput = alg.verbosity > 3 ? TimerOutput("VUMPS") : NoTimerOutput()
     iter = 0
 
-    if !alg.sequential
-        envs = with_verbosity(; alg.verbosity) do
-            in_memory_environments(
-                envs, alg.disk_environments, "VUMPS",
-                "all sites are updated at the same time (`sequential = false`)"
-            )
-        end
-    end
     mps = copy(mps)
     scratch = vumps_scratch(alg, mps)
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator = scratch.serial)

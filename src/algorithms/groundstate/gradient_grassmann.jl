@@ -108,16 +108,15 @@ function find_groundstate(
     scheduler = Defaults.scheduler[]
 
     # an infinite state with a concurrent scheduler uses the environments of all sites at once
-    if !(ψ isa AbstractFiniteMPS) && !(scheduler isa SerialScheduler)
-        envs = with_verbosity(; verbosity = method_verbosity) do
-            in_memory_environments(
-                envs, alg.disk_environments, "GradientGrassmann",
-                "the sites are handled concurrently (`$(typeof(scheduler))`)"
-            )
-        end
-    end
+    convert_envs = !(ψ isa AbstractFiniteMPS) && !(scheduler isa SerialScheduler)
+    envs_in = convert_envs ? with_verbosity(; verbosity = method_verbosity) do
+        in_memory_environments(
+            envs, alg.disk_environments, "GradientGrassmann",
+            "the sites are handled concurrently (`$(typeof(scheduler))`)"
+        )
+    end : envs
 
-    return _find_groundstate(ψ, H, alg, envs, scheduler, timeroutput, method_verbosity)
+    return _find_groundstate(ψ, H, alg, envs_in, scheduler, timeroutput, method_verbosity)
 end
 
 function _find_groundstate(ψ, H, alg::GradientGrassmann, envs, scheduler, timeroutput, method_verbosity)
