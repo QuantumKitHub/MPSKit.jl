@@ -58,9 +58,9 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 - `DiskStorage` grows on demand: when a tensor does not fit into its buffer, a new, larger
   memory-mapped buffer is started instead of allocating on the heap until the next compaction, so
   tensors, such as the environments built at the start of the first sweep, live in the scratch file
-  from the start. Earlier tensors stay valid, and `compact!` merges the buffers. Note that
-  environments are only a few percent of the peak memory of typical runs, which is dominated by
-  the working set of the local updates, so this lowers the peak by at most that much.
+  from the start. Earlier tensors stay valid, and `compact!` merges the buffers. This does not
+  measurably change the peak memory: environments are only a few percent of it, which is dominated
+  by the working set of the local updates, prepared halves and allocator slack.
 
 ### Deprecated
 

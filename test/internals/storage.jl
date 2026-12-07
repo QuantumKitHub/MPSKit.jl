@@ -223,12 +223,15 @@ else
         ts = [randn!(allocate_tensor(storage, TT, space)) for _ in 1:8]
         refs = copy.(ts)
         @test isoverflowed(storage)
+        @test any(g -> g === gen1, storage.earlier) # the full buffer was replaced, not left for the heap
         @test count(t -> inbuffer(t, storage.buffer), ts) < length(ts)
+        last = storage.buffer # the buffer that is retired by the compaction
 
         @testset "growth" begin
             @test compact!(storage, tensor_slots(ts))
-            @test storage.buffer !== gen1
-            @test storage.retired === gen1
+            @test storage.buffer !== last
+            @test storage.retired === last
+            @test isempty(storage.earlier)
             @test length(storage.buffer) ≥ 8 * nbytes
             @test !isoverflowed(storage)
             @test all(t -> inbuffer(t, storage.buffer), ts)
@@ -236,7 +239,7 @@ else
             @test storage.live_bytes == 8 * nbytes
             # nothing left to do
             @test !compact!(storage, tensor_slots(ts))
-            @test storage.retired === gen1
+            @test storage.retired === last
         end
         gen2 = storage.buffer
 

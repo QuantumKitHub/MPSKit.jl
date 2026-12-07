@@ -395,8 +395,9 @@ spread over several buffers, when live tensors are found outside of the buffer, 
 were not allocated from `storage`, or when more than half of the part of the buffer that has been
 handed out is no longer in use. In that case, a new buffer is created that is just large enough to
 hold all live tensors, which are then copied over and rebound: `TensorMap`s through
-`container[key] = t′`, the blocks of block tensors in place. The previous buffer is retired, i.e.
-kept alive until the next compaction, while the one retired before is released. Set `force = true`
+`container[key] = t′`, the blocks of block tensors in place. The current buffer is retired, i.e.
+kept alive until the next compaction, while the one retired before is released, as are the
+buffers that were filled up since the last compaction (see [`DiskStorage`](@ref)). Set `force = true`
 to compact unconditionally.
 
 Returns whether a compaction took place. For [`MemoryStorage`](@ref) this is a no-op.
