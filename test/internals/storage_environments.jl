@@ -776,3 +776,188 @@ end
     H = LazySum([H₁, H₂])
     @test variance(copy(ψ), H) ≈ last(reference_values(copy(ψ), sum(H)))
 end
+
+# TDVP, TDVP2 and the quasiparticle ansatz keep the environments they use and build in the arena
+if MPSKit.REFCOUNTED_MMAP
+    arena(storage, ts) = all(t -> all(b -> inbuffer(b, storage.buffer), _blocks(t)), ts)
+
+    @testset "TDVP keeps its environments in the arena: $name" for (name, alg, kind) in [
+            ("TDVP finite", TDVP(), :finite), ("TDVP2 finite", TDVP2(; trunc = truncrank(16)), :finite),
+            ("TDVP infinite", TDVP(), :infinite),
+        ]
+        Random.seed!(2468)
+        if kind === :finite
+            L = 6
+            H = heisenberg_XXX(ComplexF64, SU2Irrep; spin = 1, L)
+            V = Rep[SU₂](0 => 4, 1 => 4, 2 => 2)
+            ψ₀ = FiniteMPS(rand, ComplexF64, L, Rep[SU₂](1 => 1), V)
+        else
+            H = transverse_field_ising(ComplexF64, Z2Irrep; g = 1.2)
+            ψ₀ = InfiniteMPS([Z2Space(0 => 1, 1 => 1)], [Z2Space(0 => 6, 1 => 6)])
+        end
+        envs_mem = environments(ψ₀, H, ψ₀)
+        envs_disk = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        ψ_mem, ψ_disk = copy(ψ₀), copy(ψ₀)
+        for step in 1:3
+            ψ_mem, envs_mem = timestep(ψ_mem, H, 0.0, 0.05, alg, envs_mem)
+            ψ_disk, envs_disk = timestep(ψ_disk, H, 0.0, 0.05, alg, envs_disk)
+            @test envs_disk.storage isa DiskStorage
+            @test envs_mem.storage isa MemoryStorage
+            # also the very first step ends with everything in the arena
+            @test mapped(envs_disk)
+            @test samestate(ψ_mem, ψ_disk; atol = 1.0e-8)
+        end
+        @test real(expectation_value(ψ_disk, H, envs_disk)) ≈
+            real(expectation_value(ψ_mem, H, envs_mem)) atol = 1.0e-8
+        # the buffer is not replaced once it has the right size
+        buffer = envs_disk.storage.buffer
+        ψ_disk, envs_disk = timestep(ψ_disk, H, 0.0, 0.05, alg, envs_disk)
+        @test envs_disk.storage.buffer === buffer
+    end
+
+    @testset "TDVP2 bond growth keeps the arena" begin
+        Random.seed!(1357)
+        L = 6
+        H = transverse_field_ising(; g = 1.0, L)
+        ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^2)
+        alg = TDVP2(; trunc = truncrank(12))
+        envs = environments(ψ₀, H, ψ₀; storage = DiskStorage())
+        ψ, envs = timestep(ψ₀, H, 0.0, 0.05, alg, envs)
+        @test maximum(dim, MPSKit.left_virtualspace.(Ref(ψ), 1:L)) > 2
+        @test mapped(envs)
+        @test !MPSKit.isoverflowed(envs.storage)
+    end
+
+    function quasiparticle_setup(kind)
+        Random.seed!(97531)
+        if kind === :finite
+            L = 8
+            H = transverse_field_ising(ComplexF64, Z2Irrep; g = 0.8, L)
+            V = Z2Space(0 => 6, 1 => 6)
+            ψ₀ = FiniteMPS(rand, ComplexF64, L, Z2Space(0 => 1, 1 => 1), V)
+            ψ, = find_groundstate(ψ₀, H, DMRG(; maxiter = 20, tol = 1.0e-10, verbosity = 0))
+            return H, ψ, MPSKit.LeftGaugedQP(rand, ψ, ψ; sector = Z2Irrep(1))
+        elseif kind === :infinite
+            H = repeat(heisenberg_XXX(ComplexF64, SU2Irrep; spin = 1), 2)
+            V = Rep[SU₂](0 => 4, 1 => 4, 2 => 2)
+            ψ₀ = InfiniteMPS(fill(Rep[SU₂](1 => 1), 2), fill(V, 2))
+            ψ, = find_groundstate(ψ₀, H, VUMPS(; maxiter = 30, tol = 1.0e-10, verbosity = 0))
+            return H, ψ, MPSKit.LeftGaugedQP(rand, ψ, ψ; sector = SU2Irrep(1), momentum = 0.7)
+        else
+            H = classical_ising(; β = 0.4)
+            ψ₀ = InfiniteMPS([ℂ^2], [ℂ^8])
+            ψ, = leading_boundary(ψ₀, H, VUMPS(; maxiter = 300, tol = 1.0e-12, verbosity = 0))
+            return H, ψ, MPSKit.LeftGaugedQP(rand, ψ, ψ; momentum = 0.3)
+        end
+    end
+
+    @testset "excitation Hamiltonian environments: $kind" for kind in (:finite, :infinite, :statmech)
+        H, ψ, ϕ = quasiparticle_setup(kind)
+        lenvs_mem = environments(ψ, H, ψ)
+        lenvs_disk = environments(ψ, H, ψ; storage = DiskStorage())
+        compact_environments!(lenvs_disk)
+        alg_env = QuasiparticleAnsatz().alg_environments
+        E₀ = MPSKit.effective_excitation_renormalization_energy(H, ϕ, lenvs_mem, lenvs_mem)
+
+        H_mem = MPSKit.EffectiveExcitationHamiltonian(H, lenvs_mem, lenvs_mem, E₀)
+        H_disk = MPSKit.EffectiveExcitationHamiltonian(H, lenvs_disk, lenvs_disk, E₀)
+        # the storage is that of the ground state environments, and never created for memory
+        @test H_mem.storage isa MemoryStorage
+        @test H_disk.storage isa DiskStorage
+        @test MPSKit.EffectiveExcitationHamiltonian(
+            H, lenvs_mem, lenvs_mem, E₀; storage = DiskStorage()
+        ).storage isa DiskStorage
+
+        y_mem = H_mem(ϕ, alg_env)
+        y_disk = H_disk(ϕ, alg_env)
+        @test norm(y_mem - y_disk) ≤ 1.0e-7 * norm(y_mem)
+        @test H_mem.scratch.envs.storage isa MemoryStorage
+        @test isnothing(H_mem.scratch.left)
+
+        # all of the quasiparticle environments are in the arena, in storages of their own
+        right = H_disk.scratch.envs
+        left = H_disk.scratch.left
+        @test right.storage isa DiskStorage
+        @test left.storage isa DiskStorage
+        @test right.storage !== left.storage !== lenvs_disk.storage
+        @test arena(right.storage, right.rightBenvs)
+        @test arena(left.storage, left.slots)
+        # the ground state environments were not touched
+        @test lenvs_disk.storage isa DiskStorage
+
+        # repeated applications refresh in place: no growth, no new buffers, the same results
+        buffers = (right.storage.buffer, left.storage.buffer)
+        sizes = (length(right.storage.buffer), length(left.storage.buffer))
+        dirs = Set(readdir(right.storage.dir))
+        for _ in 1:20
+            y = H_disk(ϕ, alg_env)
+            @test norm(y - y_disk) ≤ 1.0e-10 * norm(y_disk)
+        end
+        @test H_disk.scratch.envs === right
+        @test H_disk.scratch.left.storage === left.storage
+        @test (right.storage.buffer, left.storage.buffer) == buffers
+        @test (length(right.storage.buffer), length(left.storage.buffer)) == sizes
+        @test arena(right.storage, right.rightBenvs) && arena(left.storage, left.slots)
+        @test length(readdir(right.storage.dir)) ≤ length(dirs)
+    end
+
+    @testset "excitations: DiskStorage equals MemoryStorage: $kind" for kind in (:finite, :infinite, :statmech)
+        H, ψ, ϕ = quasiparticle_setup(kind)
+        alg = QuasiparticleAnsatz(; tol = 1.0e-10)
+        lenvs_mem = environments(ψ, H, ψ)
+        lenvs_disk = environments(ψ, H, ψ; storage = DiskStorage())
+        if kind === :finite
+            E_mem, = excitations(H, alg, ϕ, lenvs_mem)
+            E_disk, = excitations(H, alg, ϕ, lenvs_disk)
+            E_kw, = excitations(H, alg, ϕ, lenvs_mem; storage = DiskStorage())
+        else
+            p = kind === :statmech ? 0.3 : 0.7
+            kw = kind === :infinite ? (; sector = SU2Irrep(1)) : (;)
+            E_mem, = excitations(H, alg, p, ψ, lenvs_mem; kw...)
+            E_disk, = excitations(H, alg, p, ψ, lenvs_disk; kw...)
+            E_kw, = excitations(H, alg, p, ψ, lenvs_mem; storage = DiskStorage(), kw...)
+        end
+        @test E_disk[1] ≈ E_mem[1] atol = 1.0e-6
+        @test E_kw[1] ≈ E_mem[1] atol = 1.0e-6
+    end
+
+    @testset "excitations without ground state environments given, with storage" begin
+        H, ψ, ϕ = quasiparticle_setup(:infinite)
+        alg = QuasiparticleAnsatz(; tol = 1.0e-10)
+        E_mem, = excitations(H, alg, 0.7, ψ; sector = SU2Irrep(1))
+        E_disk, = excitations(H, alg, 0.7, ψ; sector = SU2Irrep(1), storage = DiskStorage())
+        @test E_disk[1] ≈ E_mem[1] atol = 1.0e-6
+    end
+
+    @testset "full quasiparticle environments in DiskStorage give the same effective Hamiltonian" begin
+        H, ψ, ϕ = quasiparticle_setup(:infinite)
+        lenvs = environments(ψ, H, ψ; storage = DiskStorage())
+        qp_mem = environments(ϕ, H; lenvs, renvs = lenvs)
+        qp_disk = environments(ϕ, H; lenvs, renvs = lenvs, storage = DiskStorage())
+        @test qp_mem.storage isa MemoryStorage
+        @test qp_disk.storage isa DiskStorage
+        @test arena(qp_disk.storage, qp_disk.leftBenvs) && arena(qp_disk.storage, qp_disk.rightBenvs)
+        @test norm(
+            MPSKit.effective_excitation_hamiltonian(H, ϕ, qp_mem) -
+                MPSKit.effective_excitation_hamiltonian(H, ϕ, qp_disk)
+        ) ≤ 1.0e-10
+    end
+
+    @testset "FiniteExcited builds its environments in the requested storage" begin
+        Random.seed!(8642)
+        L = 6
+        H = transverse_field_ising(; g = 1.5, L)
+        ψ₀ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
+        ψ, = find_groundstate(ψ₀, H, DMRG(; maxiter = 10, tol = 1.0e-10, verbosity = 0))
+        init = MPSKit._perturbed_state(ψ)
+        alg = FiniteExcited(; gsalg = DMRG(; maxiter = 20, tol = 1.0e-10, verbosity = 0))
+        E_mem, = excitations(H, alg, ψ; init = copy(init))
+        E_disk, = excitations(H, alg, ψ; init = copy(init), storage = DiskStorage())
+        @test E_disk[1] ≈ E_mem[1] atol = 1.0e-6
+
+        # the environments that are built, and handed to DMRG, are those of `storage`
+        super_op = MPSKit.LinearCombination((H, MPSKit.ProjectionOperator(ψ)), (1.0, 10.0))
+        envs = environments(init, super_op, init; storage = DiskStorage())
+        @test MPSKit.environment_storage(envs) isa DiskStorage
+    end
+end

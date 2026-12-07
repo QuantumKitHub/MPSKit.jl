@@ -90,6 +90,16 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   changes a bond space (always the case for `IDMRG2` with growing bonds, and for `IDMRG` when the
   initial state has other bond spaces than the result) replaces environment tensors, which
   previously left them on the heap until the final recalculation.
+- Finite `TDVP` and `TDVP2` compact `DiskStorage` environments after every half-sweep instead of
+  after every step, so that the first step, and bond growth in `TDVP2`, no longer leave tensors on
+  the heap for a whole step.
+- The `QuasiparticleAnsatz` takes the storage of the ground state environments for the
+  quasiparticle environments it builds for the effective excitation Hamiltonian (finite, infinite
+  and statmech): with `DiskStorage` environments, the right and the left quasiparticle environments
+  are kept in memory-mapped buffers of their own, refreshed in place at every matrix-vector product
+  and compacted, so repeated products neither allocate on the heap nor grow the files. Nothing
+  changes, and no file is created, for `MemoryStorage`. `excitations` with `QuasiparticleAnsatz`
+  and `FiniteExcited` accept a `storage` keyword, and `EffectiveExcitationHamiltonian` a `storage`.
 - `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
   projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
   rejects as boxed captures. They are now computed one after the other within each site, as in the

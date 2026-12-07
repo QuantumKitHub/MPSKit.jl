@@ -221,6 +221,9 @@ function sweep!(alg, state::TimeStepState, direction)
         bond = _swept_bond(alg, site, ψ, direction)
         isnothing(bond) || (state.truncation_errors[bond] = ϵ)
     end
+    # Environments in `DiskStorage` that were first filled, or changed their bond space, during
+    # this half-sweep sit on the heap until they are moved into the memory-mapped buffer.
+    compact_environments!(state.envs)
     # each half-sweep evolves the state over `dt / 2`
     return _with_mps(state, ψ; t = state.t + state.dt / 2)
 end
@@ -229,9 +232,7 @@ end
 # `t + dt / 2 → t + dt`
 function _timestep!(alg, state::TimeStepState{<:AbstractFiniteMPS})
     state = sweep!(alg, state, Val(:right))
-    state = sweep!(alg, state, Val(:left))
-    compact_environments!(state.envs)
-    return state
+    return sweep!(alg, state, Val(:left))
 end
 
 function local_update!(site, direction::Val, ψ, alg::TDVP, state::TimeStepState)
