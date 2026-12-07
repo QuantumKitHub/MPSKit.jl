@@ -53,9 +53,12 @@ end
 #                           Infinite Excitations                               #
 ################################################################################
 
-function excitations(H, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP, lenvs, renvs; num::Int = 1)
+function excitations(
+        H, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP, lenvs, renvs;
+        num::Int = 1, storage::EnvironmentStorage = environment_storage((lenvs, renvs))
+    )
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
-    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E)
+    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E; storage)
     Es, ϕs, convhist = eigsolve(ϕ₀, num, :SR, alg.alg) do ϕ
         return H_eff(ϕ, alg.alg_environments; alg.backend)
     end
@@ -101,6 +104,9 @@ Create and optimize infinite quasiparticle states.
 - `solver`: algorithm for the linear solver of the quasiparticle environments
 - `sector = leftunit(left_ψ)`: charge of the quasiparticle state
 - `parallel = true`: enable multi-threading over different momenta
+- `storage`: [`EnvironmentStorage`](@ref MPSKit.EnvironmentStorage) of the quasiparticle
+  environments, which is that of the ground state environments by default: they are kept in
+  [`DiskStorage`](@ref) if these are, and never touch the disk otherwise
 """
 function excitations(
         H, alg::QuasiparticleAnsatz, momentum::Number, lmps::InfiniteMPS,
@@ -158,10 +164,10 @@ function excitations(
         H, alg::QuasiparticleAnsatz, ϕ₀::FiniteQP,
         lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs),
         renvs = !istopological(ϕ₀) ? lenvs : environments(ϕ₀.right_gs, H, ϕ₀.right_gs);
-        num = 1
+        num = 1, storage::EnvironmentStorage = environment_storage((lenvs, renvs))
     )
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
-    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E)
+    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E; storage)
     Es, ϕs, convhist = eigsolve(ϕ₀, num, :SR, alg.alg) do ϕ
         return H_eff(ϕ, alg.alg_environments; alg.backend)
     end
@@ -193,15 +199,17 @@ Create and optimize finite quasiparticle states.
 
 - `num::Int`: number of excited states to compute
 - `sector = leftunit(lmps)`: charge of the quasiparticle state
+- `storage`: storage of the quasiparticle environments, by default that of the ground state
+  environments, see the infinite case
 """
 function excitations(
         H, alg::QuasiparticleAnsatz, lmps::FiniteMPS,
         lenvs = environments(lmps, H, lmps), rmps::FiniteMPS = lmps,
         renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps);
-        sector = leftunit(lmps), num = 1
+        sector = leftunit(lmps), num = 1, kwargs...
     )
     ϕ₀ = LeftGaugedQP(rand, lmps, rmps; sector)
-    return excitations(H, alg, ϕ₀, lenvs, renvs; num)
+    return excitations(H, alg, ϕ₀, lenvs, renvs; num, kwargs...)
 end
 
 ################################################################################
@@ -210,11 +218,11 @@ end
 
 function excitations(
         H::MultilineMPO, alg::QuasiparticleAnsatz, ϕ₀::MultilineQP, lenvs, renvs;
-        num = 1
+        num = 1, storage::EnvironmentStorage = environment_storage((lenvs, renvs))
     )
     H_effs = map(parent(H), parent(ϕ₀), parent(lenvs), parent(renvs)) do h, ϕ, lenv, renv
         E₀ = effective_excitation_renormalization_energy(h, ϕ, lenv, renv)
-        return EffectiveExcitationHamiltonian(h, lenv, renv, E₀)
+        return EffectiveExcitationHamiltonian(h, lenv, renv, E₀; storage)
     end
     H_eff = Multiline(H_effs)
 
@@ -229,10 +237,10 @@ end
 
 function excitations(
         H::InfiniteMPO, alg::QuasiparticleAnsatz, ϕ₀::InfiniteQP, lenvs, renvs;
-        num = 1
+        num = 1, storage::EnvironmentStorage = environment_storage((lenvs, renvs))
     )
     E = effective_excitation_renormalization_energy(H, ϕ₀, lenvs, renvs)
-    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E)
+    H_eff = EffectiveExcitationHamiltonian(H, lenvs, renvs, E; storage)
 
     Es, ϕs, convhist = eigsolve(ϕ₀, num, :LM, alg.alg) do ϕ
         return H_eff(ϕ, alg.alg_environments)
@@ -304,16 +312,20 @@ Memory that an [`EffectiveExcitationHamiltonian`](@ref) keeps between its applic
 are the matrix-vector products of the excitation eigensolver: the scratch allocators of the two
 environment halves and of the local applications (one per site, as the sites are handled
 concurrently), and the right quasiparticle environments of the previous application, which are
-refreshed rather than allocated anew. The allocators are created on first use, from
+refreshed rather than allocated anew. If the ground state environments live in
+[`DiskStorage`](@ref), the left quasiparticle environments of all sites are kept as well, in a
+storage of their own, so that none of the environments of the effective Hamiltonian is on the
+heap. The allocators are created on first use, from
 the ground state they will serve.
 """
 mutable struct ExcitationScratch
     halves::Any
     sites::Any
     envs::Any
+    left::Any # the left quasiparticle environments of the sites, only kept in `DiskStorage`
     key::Any # the ground states and auxiliary space the cached environments belong to
 end
-ExcitationScratch() = ExcitationScratch(nothing, nothing, nothing, nothing)
+ExcitationScratch() = ExcitationScratch(nothing, nothing, nothing, nothing, nothing)
 
 function excitation_scratch!(s::ExcitationScratch, ϕ::QP)
     if isnothing(s.halves) || length(s.sites) != length(ϕ)
@@ -331,21 +343,51 @@ function cached_excitation_envs(s::ExcitationScratch, ϕ::QP)
     (s.key[1] === key[1] && s.key[2] === key[2] && s.key[3] == key[3]) || return nothing
     return s.envs
 end
-function cache_excitation_envs!(s::ExcitationScratch, ϕ::QP, envs)
+function cache_excitation_envs!(s::ExcitationScratch, ϕ::QP, envs, left = nothing)
     s.key = (ϕ.left_gs, ϕ.right_gs, auxiliaryspace(ϕ))
     s.envs = envs
+    s.left = left
     return s
 end
+# the left environments that go with `cached_excitation_envs`
+cached_left_envs(s::ExcitationScratch, ϕ::QP) =
+    isnothing(cached_excitation_envs(s, ϕ)) ? nothing : s.left
 
-struct EffectiveExcitationHamiltonian{TO, TGL, TGR, E}
+# the sites of the left quasiparticle environments, in a storage of their own
+function left_qp_slots(exci::QP, H, storage::DiskStorage, cached)
+    isnothing(cached) || return cached
+    storage = owned_storage(storage)
+    slots = PeriodicVector(
+        [similar_instorage(storage, allocate_GBL(exci, H, exci, i)) for i in 1:length(exci)]
+    )
+    return (; slots, storage)
+end
+
+"""
+    EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy; storage)
+
+The effective Hamiltonian of a quasiparticle ansatz, which is applied to a quasiparticle state
+by calling it. The quasiparticle environments that it builds for this are placed in `storage`,
+which by default is the [`EnvironmentStorage`](@ref MPSKit.EnvironmentStorage) of the ground state
+environments `lenvs` and `renvs`: [`DiskStorage`](@ref) if these are, and the heap otherwise.
+Applying it repeatedly refreshes the environments in place and compacts them, so that the disk
+space does not grow with the number of applications.
+"""
+struct EffectiveExcitationHamiltonian{TO, TGL, TGR, E, S <: EnvironmentStorage}
     operator::TO
     lenvs::TGL
     renvs::TGR
     energy::E
+    storage::S
     scratch::ExcitationScratch
 end
-EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy) =
-    EffectiveExcitationHamiltonian(operator, lenvs, renvs, energy, ExcitationScratch())
+function EffectiveExcitationHamiltonian(
+        operator, lenvs, renvs, energy; storage = environment_storage((lenvs, renvs))
+    )
+    return EffectiveExcitationHamiltonian(
+        operator, lenvs, renvs, energy, storage, ExcitationScratch()
+    )
+end
 # to allow Multiline checks
 Base.length(H::EffectiveExcitationHamiltonian) = length(H.operator)
 
@@ -365,30 +407,37 @@ function (H::EffectiveExcitationHamiltonian)(
 
     # Only the right quasiparticle environments are stored: the sites are visited from left to
     # right, so the left ones can be generated on the way.
+    # With `DiskStorage` the left environments are kept in a storage of their own, such that the
+    # two halves never compact the same buffer, and the sweep refreshes them in place.
     halves = Vector{Any}(undef, 2)
     cached = cached_excitation_envs(scratch, ϕ)
+    left = H.storage isa DiskStorage ?
+        left_qp_slots(ϕ, H.operator, H.storage, cached_left_envs(scratch, ϕ)) : nothing
     tforeach(1:2; scheduler = ϕ isa FiniteQP ? SerialScheduler() : scheduler) do half
         halves[half] = if isone(half)
             left_qp_sweep(
                 ϕ, H.operator, alg_environments; lenvs = H.lenvs, backend,
-                allocator = scratch.halves[1]
+                allocator = scratch.halves[1], left
             )
         else
             right_qp_environments(
                 ϕ, H.operator, alg_environments; lenvs = H.lenvs, renvs = H.renvs, backend,
-                allocator = scratch.halves[2], envs = cached
+                allocator = scratch.halves[2], envs = cached, storage = H.storage
             )
         end
         return nothing
     end
     GBL, step = halves[1]
     qp_envs = halves[2]
-    cache_excitation_envs!(scratch, ϕ, qp_envs)
+    cache_excitation_envs!(scratch, ϕ, qp_envs, left)
 
-    return _excitation_sweep(
+    ϕ′ = _excitation_sweep(
         H.operator, ϕ, H.energy, GBL, step, qp_envs, scheduler;
         backend, allocators = scratch.sites
     )
+    # all sites are done with the left environments, so they can be moved
+    isnothing(left) || compact!(left.storage, tensor_slots(left.slots))
+    return ϕ′
 end
 
 # Apply the effective Hamiltonian from left to right, where `GBL` is the left quasiparticle

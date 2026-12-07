@@ -122,13 +122,20 @@ function right_qp_environments(
 end
 
 # the left environment on the first site and the function that advances it, see `_left_sweep`
+# If `left = (; slots, storage)` is given, the environments of all sites are written into `slots`
+# as they are generated, and it is these tensors that are returned. The caller has to compact
+# `storage` after they are done with them.
 function left_qp_sweep(
-        exci::QP, H, alg = DefaultAlgorithm(); lenvs,
+        exci::QP, H, alg = DefaultAlgorithm(); lenvs, left = nothing,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     solver = exci isa InfiniteQP ? resolve_environment_solver(alg, exci, H, exci) : nothing
     GBL₀ = allocate_GBL(exci, H, exci, 1)
-    return _left_sweep(exci, H, lenvs, solver, GBL₀; backend, allocator)
+    GBL, step = _left_sweep(exci, H, lenvs, solver, GBL₀; backend, allocator)
+    isnothing(left) && return GBL, step
+    (; slots, storage) = left
+    stored_step(GBL, pos) = setslot!(storage, slots, pos + 1, step(GBL, pos))
+    return setslot!(storage, slots, 1, GBL), stored_step
 end
 
 _half_allocator(exci, ::Nothing, half) = default_allocator(exci.left_gs, SerialScheduler())

@@ -37,5 +37,8 @@ Compute the first excited states and their energy gap above a ground state.
 - `solver`: algorithm for the linear solver of the quasiparticle environments
 - `init`: initial excited state guess; defaults to a copy of the first state in `ψs`
 - `pos`: position of perturbation
+- `storage`: [`EnvironmentStorage`](@ref MPSKit.EnvironmentStorage) of the environments that are
+  built along the way. For the quasiparticle ansatz this defaults to the storage of the ground
+  state environments; for `FiniteExcited` to [`MemoryStorage`](@ref)
 """
 function excitations end
