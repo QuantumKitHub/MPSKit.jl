@@ -353,7 +353,6 @@ if MPSKit.REFCOUNTED_MMAP
 
         x_mem, = linear_solve(x₀, H, b, alg, environments(x₀, H, x₀); a₀, a₁)
         envs₀ = environments(x₀, H, x₀; storage = DiskStorage())
-        @test !mapped(envs₀)
         x_disk, envs_disk, = linear_solve(x₀, H, b, alg, envs₀; a₀, a₁)
         @test envs_disk === envs₀
         @test mapped(envs_disk)
@@ -372,7 +371,6 @@ if MPSKit.REFCOUNTED_MMAP
 
         ψ_mem, = approximate(ψ₀, toapprox, alg, environments(ψ₀, args...))
         envs₀ = environments(ψ₀, args...; storage = DiskStorage())
-        @test !mapped(envs₀)
         ψ_disk, envs_disk, = approximate(ψ₀, toapprox, alg, envs₀)
         @test envs_disk === envs₀
         @test mapped(envs_disk)
@@ -389,7 +387,6 @@ if MPSKit.REFCOUNTED_MMAP
         envs₀ = MPSKit.LazyLincoCache(
             H, map(O -> environments(ψ₀, O, ψ₀; storage = DiskStorage()), (H₁, H₂))
         )
-        @test !any(mapped, envs₀.envs)
         _, envs, = find_groundstate(ψ₀, H, alg, envs₀)
         @test all(mapped, envs.envs)
     end
@@ -405,7 +402,6 @@ if MPSKit.REFCOUNTED_MMAP
         H = transverse_field_ising(; g = 1.5, L)
         ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^4)
         envs = environments(ψ, H, ψ; storage = DiskStorage())
-        @test !mapped(envs)
         sweep(ψ, H, envs)
         @test mapped(envs)
     end
@@ -472,6 +468,61 @@ if MPSKit.REFCOUNTED_MMAP
         envs = environments(ψ, O, ψ; storage = DiskStorage())
         _, envs′ = changebonds(ψ, O, alg, envs)
         @test all(e -> e.storage isa DiskStorage, parent(envs′))
+    end
+
+    # whether the data of `b` lies outside of all buffers of `storage`
+    onheap(storage, b) = !(
+        inbuffer(b, storage.buffer) || any(buf -> inbuffer(b, buf), storage.earlier)
+    )
+
+    @testset "DiskStorage grows on demand instead of overflowing to the heap" begin
+        storage = DiskStorage(; sizehint = 0)
+        V = ℂ^64
+        TT = TensorMap{Float64, ComplexSpace, 1, 1, Vector{Float64}}
+        ts = TT[]
+        for k in 1:12
+            t = MPSKit.allocate_tensor(storage, TensorMap{Float64, ComplexSpace, 1, 1, Vector{Float64}}, V ← V)
+            fill!(t, Float64(k))
+            push!(ts, t)
+        end
+        @test MPSKit.isoverflowed(storage)
+        @test !any(t -> onheap(storage, t), ts)
+        # the tensors of earlier buffers stay valid when later ones are mapped
+        for _ in 1:3
+            t = MPSKit.allocate_tensor(storage, TT, V ← V)
+            fill!(t, -1.0)
+            push!(ts, t)
+        end
+        GC.gc()
+        @test all(k -> all(==(Float64(k)), ts[k].data), 1:12)
+        # a tensor larger than the buffer and the minimal growth
+        big = MPSKit.allocate_tensor(storage, TT, ℂ^1024 ← ℂ^1024)
+        fill!(big, 2.0)
+        @test !onheap(storage, big)
+        @test all(==(2.0), big.data)
+        @test all(k -> all(==(Float64(k)), ts[k].data), 1:12)
+    end
+
+    @testset "finite environments never live on the heap before a compaction" begin
+        L = 8
+        H = transverse_field_ising(; g = 1.5, L)
+        ψ = FiniteMPS(rand, ComplexF64, L, ℂ^2, ℂ^8)
+        envs = environments(ψ, H, ψ; storage = DiskStorage())
+        # build all environments of the first sweep, without any compaction
+        MPSKit.rightenv(envs, 1, ψ)
+        MPSKit.leftenv(envs, L, ψ)
+        tensors = [
+            b for v in (envs.GLs, envs.GRs) for i in eachindex(v) if isassigned(v, i)
+                for b in _blocks(v[i])
+        ]
+        @test !isempty(tensors)
+        @test !any(b -> onheap(envs.storage, b), tensors)
+        @test MPSKit.isoverflowed(envs.storage)
+        # the heap check does detect heap data
+        @test onheap(envs.storage, TensorMap{Float64}(undef, ℂ^64 ← ℂ^64))
+        MPSKit.compact_environments!(envs)
+        @test mapped(envs)
+        @test !MPSKit.isoverflowed(envs.storage)
     end
 
     @testset "serialization of DiskStorage environments" begin

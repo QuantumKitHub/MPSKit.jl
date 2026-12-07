@@ -179,10 +179,13 @@ Finite environments in `DiskStorage` do not cache the prepared halves of the eff
 Hamiltonians, which would live on the heap and can be several times larger than the environments.
 The halves are instead recomputed at every local update, which trades time for memory.
 
-All tensors are carved out of a single buffer of initially `sizehint` bytes, which never grows in
-place. Tensors that do not fit are allocated on the heap instead, until the next
-[`compact!`](@ref MPSKit.compact!) moves all live tensors to a new buffer that is large enough to hold
-them.
+All tensors are carved out of memory-mapped buffers, the first of which has `sizehint` bytes. A
+buffer never grows in place: when a tensor does not fit, a new, larger buffer is mapped, and new
+tensors are carved out of that one. Tensors that were allocated earlier keep their buffer alive, so
+they stay valid and never move, and tensors therefore never end up on the heap. As the files are
+sparse, only the part of a buffer that is written to takes up memory or disk space, so the
+`sizehint` does not need to be accurate. A [`compact!`](@ref MPSKit.compact!) moves all live
+tensors into a single new buffer that is just large enough to hold them, and releases the others.
 
 !!! note
     This requires Julia 1.11 or later on a Unix system, and throws an `ArgumentError` elsewhere.
@@ -206,12 +209,14 @@ mutable struct DiskStorage <: EnvironmentStorage
     retired::Union{Nothing, BufferAllocator{MmapStorage}}
     # estimate of the number of bytes in use: exact after a compaction, upper bound afterwards
     live_bytes::Int
+    # the buffers that were filled up and replaced by a larger one since the last compaction
+    earlier::Vector{BufferAllocator{MmapStorage}}
     const lock::ReentrantLock
 end
 
 function DiskStorage(; dir::AbstractString = Defaults.envdir(), sizehint::Integer = 0)
     return DiskStorage(
-        mmap_allocator(String(dir), sizehint), String(dir), nothing, 0, ReentrantLock()
+        mmap_allocator(String(dir), sizehint), String(dir), nothing, 0, BufferAllocator{MmapStorage}[], ReentrantLock()
     )
 end
 
@@ -234,11 +239,11 @@ end
 """
     isoverflowed(storage::EnvironmentStorage) -> Bool
 
-Whether `storage` had to allocate tensors outside of its buffer since its last compaction.
+Whether `storage` had to start a new buffer since its last compaction, such that its tensors are
+spread over multiple buffers.
 """
 isoverflowed(::EnvironmentStorage) = false
-isoverflowed(storage::DiskStorage) =
-    max(storage.buffer.offset, storage.buffer.max_offset) > length(storage.buffer)
+isoverflowed(storage::DiskStorage) = !isempty(storage.earlier)
 
 # a copy starts out empty: copies of tensors live on the heap until the next compaction of the copy
 function Base.deepcopy_internal(storage::DiskStorage, dict::IdDict)
@@ -280,18 +285,32 @@ Allocate an uninitialized tensor that is compatible with type `TT`, on the space
 For [`MemoryStorage`](@ref) this is just `TT(undef, V)`. For [`DiskStorage`](@ref), the data is
 carved out of the memory-mapped buffer, but the result is still a regular `TensorMap` with
 `Vector` storage, or a `BlockTensorMap` thereof, such that it can be used like any other tensor.
-When the buffer is full, the tensor is allocated on the heap instead, until the next
-[`compact!`](@ref MPSKit.compact!).
+When the buffer is full, a new, larger buffer is mapped, such that the tensor never lives on the
+heap. Tensors from earlier buffers stay valid, see [`DiskStorage`](@ref).
 """
 allocate_tensor(::MemoryStorage, ::Type{TT}, V) where {TT} = TT(undef, V)
 
 function allocate_tensor(storage::DiskStorage, ::Type{TT}, V) where {TT}
     check_diskstorage(TT)
     return lock(storage) do
+        reserve!(storage, scalartype(TT), TensorKit.dim(V))
         t = TensorOperations.tensoralloc(TT, V, Val(true), storage.buffer)
         storage.live_bytes += data_bytes(t)
         return t
     end
+end
+# Make sure that the current buffer of `storage` has room for `n` elements of type `T`, by starting
+# a new buffer if it does not. The old buffer stays alive through the tensors that were carved out
+# of it. The new buffer at least doubles in size, as only the pages that are written to count.
+function reserve!(storage::DiskStorage, ::Type{T}, n::Integer) where {T}
+    buffer = storage.buffer
+    alignment = TensorOperations._buffer_alignment(T, buffer)
+    needed = TensorOperations._alignup(Int(buffer.offset), alignment) + n * sizeof(T)
+    needed ≤ length(buffer) && return nothing
+    size = max(n * sizeof(T) + alignment, 2 * length(buffer), 1 << 20)
+    storage.buffer = mmap_allocator(storage.dir, size)
+    push!(storage.earlier, buffer)
+    return nothing
 end
 # sparse block tensors start out without blocks, and therefore without data to carve out
 function allocate_tensor(
@@ -371,8 +390,8 @@ are ignored, and tensors that occur more than once, or that share their data, ar
 
 For [`DiskStorage`](@ref), only `TensorMap`s with `Vector` storage and a bits scalar type are
 moved, either on their own or as blocks of a block tensor. Other entries, such as adjoint tensors,
-are left where they are. A compaction is triggered when the buffer overflowed, i.e. tensors had
-to be allocated on the heap, when live tensors are found outside of the buffer, e.g. because they
+are left where they are. A compaction is triggered when the buffer was outgrown, i.e. tensors are
+spread over several buffers, when live tensors are found outside of the buffer, e.g. because they
 were not allocated from `storage`, or when more than half of the part of the buffer that has been
 handed out is no longer in use. In that case, a new buffer is created that is just large enough to
 hold all live tensors, which are then copied over and rebound: `TensorMap`s through
@@ -453,6 +472,7 @@ function compact!(storage::DiskStorage, slots; force::Bool = false)
 
         storage.retired = buffer
         storage.buffer = newbuffer
+        empty!(storage.earlier)
         storage.live_bytes = nbytes
         return true
     end
