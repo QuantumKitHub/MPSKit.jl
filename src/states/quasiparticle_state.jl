@@ -100,10 +100,9 @@ function LeftGaugedQP(
     # find the left null spaces for the TNS
     excitation_space = Vect[typeof(sector)](sector => 1)
     VLs = convert(Vector, map(left_null, left_gs.AL))
-    T = _quasiparticle_scalartype(left_gs)
     Xs = map(enumerate(VLs)) do (loc, vl)
         x = similar(
-            vl, T,
+            vl, _quasiparticle_scalartype(left_gs),
             right_virtualspace(vl) ← excitation_space ⊗ right_virtualspace(right_gs, loc)
         )
         fill_data!(x, datfun)
@@ -135,10 +134,9 @@ function RightGaugedQP(
     # find the left null spaces for the TNS
     excitation_space = Vect[typeof(sector)](sector => 1)
     VRs = convert(Vector, map(x -> right_null!(_transpose_tail(x; copy = true)), right_gs.AR))
-    T = _quasiparticle_scalartype(left_gs)
     Xs = map(enumerate(VRs)) do (i, vr)
         x = similar(
-            vr, T,
+            vr, _quasiparticle_scalartype(left_gs),
             left_virtualspace(left_gs, i)' ← excitation_space ⊗ _firstspace(vr)
         )
         return fill_data!(x, datfun)
