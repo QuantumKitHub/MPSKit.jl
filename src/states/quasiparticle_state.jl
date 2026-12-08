@@ -83,9 +83,14 @@ end
 
 function leftgaugedqptype(::Type{S}, ::Type{E}) where {S, E <: Number}
     T1 = eltype(S)
-    T2 = tensormaptype(spacetype(T1), 1, 2, storagetype(T1))
+    T2 = tensormaptype(spacetype(T1), 1, 2, similarstoragetype(T1, complex(scalartype(T1))))
     return LeftGaugedQP{S, T1, T2, E}
 end
+
+# The quasiparticle environments pick up phases `cis(±momentum)`, so infinite quasiparticles are
+# complex for any momentum but zero; they are always complex to keep their type independent of it.
+_quasiparticle_scalartype(gs::InfiniteMPS) = complex(scalartype(gs))
+_quasiparticle_scalartype(gs) = scalartype(gs)
 
 #constructors
 function LeftGaugedQP(
@@ -95,9 +100,10 @@ function LeftGaugedQP(
     # find the left null spaces for the TNS
     excitation_space = Vect[typeof(sector)](sector => 1)
     VLs = convert(Vector, map(left_null, left_gs.AL))
+    T = _quasiparticle_scalartype(left_gs)
     Xs = map(enumerate(VLs)) do (loc, vl)
         x = similar(
-            vl,
+            vl, T,
             right_virtualspace(vl) ← excitation_space ⊗ right_virtualspace(right_gs, loc)
         )
         fill_data!(x, datfun)
@@ -129,9 +135,10 @@ function RightGaugedQP(
     # find the left null spaces for the TNS
     excitation_space = Vect[typeof(sector)](sector => 1)
     VRs = convert(Vector, map(x -> right_null!(_transpose_tail(x; copy = true)), right_gs.AR))
+    T = _quasiparticle_scalartype(left_gs)
     Xs = map(enumerate(VRs)) do (i, vr)
         x = similar(
-            vr,
+            vr, T,
             left_virtualspace(left_gs, i)' ← excitation_space ⊗ _firstspace(vr)
         )
         return fill_data!(x, datfun)
@@ -141,6 +148,14 @@ function RightGaugedQP(
         @warn "momentum is ignored for finite quasiparticles"
     return RightGaugedQP(left_gs, right_gs, Xs, VRs, momentum)
 end
+
+# the same quasiparticle at a different momentum
+function with_momentum(ϕ::LeftGaugedQP, momentum)
+    return LeftGaugedQP(
+        ϕ.left_gs, ϕ.right_gs, ϕ.VLs, copy.(ϕ.Xs), convert(typeof(ϕ.momentum), momentum)
+    )
+end
+with_momentum(ϕ::Multiline, momentum) = Multiline(map(x -> with_momentum(x, momentum), parent(ϕ)))
 
 #gauge dependent code
 function Base.similar(v::LeftGaugedQP, ::Type{T} = scalartype(v)) where {T <: Number}
