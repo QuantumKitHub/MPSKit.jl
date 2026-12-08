@@ -30,7 +30,7 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 ### Changed
 
 - Quasiparticles on top of infinite MPS (`LeftGaugedQP` and `RightGaugedQP`) are always complex,
-  so `excitations` of a real infinite MPS return complex quasiparticles, also at zero momentum. (PRLINK)
+  so `excitations` of a real infinite MPS return complex quasiparticles, also at zero momentum. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
 
 ### Deprecated
 
@@ -46,14 +46,14 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 - The first call of `fidelity_susceptibility` no longer takes up to tens of minutes to compile on
   Julia 1.13 (e.g. 19 s instead of 800 s for the transverse-field Ising test), which made the
   test suite time out since [#557](https://github.com/QuantumKitHub/MPSKit.jl/pull/557). ([#566](https://github.com/QuantumKitHub/MPSKit.jl/pull/566))
-- `excitations` of a real infinite MPS no longer throws an `InexactError` at nonzero momentum. (PRLINK)
+- `excitations` of a real infinite MPS no longer throws an `InexactError` at nonzero momentum. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
 
 ### Performance
 
 - Constructing an `MPOHamiltonian` from local operators compiles about twice as fast on
   Julia 1.13 and 1.14. ([#554](https://github.com/QuantumKitHub/MPSKit.jl/pull/554))
 - `excitations` for a list of momenta computes the initial quasiparticle (and its null spaces)
-  only once, and spells out its output type instead of inferring the entire solve. (PRLINK)
+  only once, and spells out its output type instead of inferring the entire solve. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
 
 ## [0.14.1](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.0...v0.14.1) - 2026-11-02
 
