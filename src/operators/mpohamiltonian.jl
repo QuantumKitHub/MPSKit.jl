@@ -345,23 +345,53 @@ end
 
 Instantiate a local operator `O` for a `state` or `lattice` as a vector of MPO tensors, and
 a vector of linear site indices.
+
+The Hamiltonian constructors also accept custom term types for which
+`instantiate_operator(lattice, term)` is overloaded, returning `sites => local_mpo` in the
+same form.
 """
 function instantiate_operator(state::AbstractMPS, O::Pair)
     return instantiate_operator(physicalspace(state), O)
 end
 function instantiate_operator(lattice::AbstractArray{<:VectorSpace}, (inds, O)::Pair)
     mpo = O isa FiniteMPO ? O : FiniteMPO(O)
-    return instantiate_operator(lattice, _linear_indices(lattice, inds), mpo)
+    return _local_mpo(lattice, _linear_indices(lattice, inds), mpo)
 end
-function instantiate_operator(
-        lattice::AbstractArray{<:VectorSpace}, indices::Vector{Int}, mpo::FiniteMPO
-    )
-    # canonicalize_indices! works in-place, but the `===` fast path of `_proportionality`
-    # wants the operators untouched, so only copy if canonicalizing actually does something
+
+# Turn a term into `(indices, operator, λ)`, where `operator` is a tensor or a `FiniteMPO`.
+# Pairs of site indices and a tensor are not decomposed yet, such that equal and proportional
+# operators are decomposed only once. For other terms, `λ` collects the padding scalars.
+function _local_term(lattice, term)
+    if term isa Pair && last(term) isa Union{AbstractTensorMap, FiniteMPO}
+        inds = first(term)
+        if _is_site_index(inds) ||
+                (inds isa Union{Tuple, AbstractVector} && all(_is_site_index, inds))
+            return _linear_indices(lattice, inds), last(term), true
+        end
+    end
+    sites, local_mpo = instantiate_operator(lattice, term)
+    indices = Int[]
+    tensors = Any[]
+    λ = true
+    for (site, o) in zip(sites, local_mpo)
+        if o isa Number
+            λ *= o
+        else
+            push!(indices, site)
+            push!(tensors, o)
+        end
+    end
+    isempty(tensors) && throw(ArgumentError("term should act on at least one site"))
+    return indices, FiniteMPO(map(identity, tensors)), λ
+end
+_is_site_index(i) = i isa Union{Int, CartesianIndex}
+
+# The local MPO on consecutive sites, with sorted and merged indices and identity padding.
+function _local_mpo(lattice, indices::Vector{Int}, mpo::FiniteMPO)
+    # only copy when canonicalizing modifies the MPO, to keep the `===` fast paths working
     issorted(indices) && allunique(indices) || (mpo = copy(mpo))
     indices, mpo = canonicalize_indices!(indices, mpo)
     operators = parent(mpo)
-
     @assert allunique(indices) && issorted(indices) "From here on we require unique and ascending indices\n$indices"
 
     T = eltype(mpo)
@@ -386,11 +416,9 @@ function instantiate_operator(
     return sites => local_mpo
 end
 
-# convert the indices of a term into a vector of linear indices of `lattice`
 function _linear_indices(lattice, inds′)
     inds = inds′ isa Union{Int, CartesianIndex} ? (inds′,) : inds′
-    # `Tuple` because `CartesianIndex` can't be splatted. Deliberately not `LinearIndices`:
-    # indices outside of an infinite lattice's unit cell must not be bounds-checked
+    # not `LinearIndices`: indices outside of an infinite unit cell must not be bounds-checked
     return Int[Base._to_linear_index(lattice, Tuple(ind)...) for ind in inds]
 end
 
@@ -413,31 +441,17 @@ function canonicalize_indices!(indices, mpo)
     return indices, mpo
 end
 
-"""
-    ChannelPool()
-
-The set of outgoing virtual channels in use at a single site of a Jordan block MPO.
-
-Channels are handed out by [`claim_channel!`](@ref), which returns the smallest index that is
-still free, so that the channel indices stay dense and the resulting bond dimension is not
-inflated by gaps.
-"""
+# The virtual channels in use at a single site. Handing out the smallest free channel keeps
+# the bond dimension free of gaps.
 mutable struct ChannelPool
     used::BitSet
-    # all of `2:contiguous` are in use, so `contiguous + 1` is the smallest free channel and
-    # answers every request that does not start above it. Tracking this incrementally is what
-    # keeps `claim_channel!` amortised constant time instead of linear in the bond dimension
+    # `2:contiguous` are all in use, which makes `claim_channel!` amortised constant time
     contiguous::Int
 end
 ChannelPool() = ChannelPool(BitSet(), 1)
 
-"""
-    claim_channel!(pool::ChannelPool, init::Int) -> key
-
-Reserve and return the smallest channel index `≥ max(init, 2)` that is not yet in use. The
-lower bound is what keeps the Jordan block form upper triangular: an edge leaving channel
-`init` may not drop back to a lower channel.
-"""
+# Claim the smallest free channel `≥ max(init, 2)`: never dropping below `init` keeps the
+# Jordan block form upper triangular.
 function claim_channel!(pool::ChannelPool, init::Int)
     key = max(init, 2)
     if key ≤ pool.contiguous + 1
@@ -454,17 +468,8 @@ function claim_channel!(pool::ChannelPool, init::Int)
     return key
 end
 
-"""
-    _proportionality(O_new, O_old; tol, norm_squared_new, norm_squared_old) -> λ or nothing
-
-Return the scalar `λ` for which `O_new ≈ λ * O_old`, or `nothing` if the two operators are not
-proportional. Both arguments are entries of a decomposed local MPO, i.e. either `MPOTensor`s or
-scalar multiples of the identity.
-
-Operators that are the very same object are recognised without touching their entries, and
-`norm_squared_new`/`norm_squared_old` allow a caller that compares one operator against many to
-hoist the squared norms out of its loop. What remains is a single inner product per comparison.
-"""
+# The scalar `λ` for which `O_new ≈ λ * O_old`, or `nothing`. Callers comparing one operator
+# against many can pass in the squared norms.
 function _proportionality(O_new::Number, O_old::Number; kwargs...)
     iszero(O_old) && return nothing
     return O_new / O_old
@@ -476,47 +481,44 @@ function _proportionality(
         tol = eps(real(promote_type(scalartype(O_new), scalartype(O_old))))^(3 / 4),
         norm_squared_new = nothing, norm_squared_old = nothing
     )
-    # an operator is trivially proportional to itself, which is the common case as soon as a
-    # decomposition is shared between terms -- no arithmetic needed
     O_new === O_old && return one(scalartype(O_new))
     space(O_new) == space(O_old) || return nothing
-
-    # evaluate norms only after fast paths are checked
     norm_squared_old = @something norm_squared_old real(inner(O_old, O_old))
     norm_squared_new = @something norm_squared_new real(inner(O_new, O_new))
     (iszero(norm_squared_old) || iszero(norm_squared_new)) && return nothing
-    ip = inner(O_old, O_new)
-    λ = ip / norm_squared_old
+    λ = inner(O_old, O_new) / norm_squared_old
     norm(add(O_new, O_old, -λ)) ≤ tol * sqrt(norm_squared_new) || return nothing
     return λ
 end
 
-# Turn every term `inds => O` into `indices => mpo`, with all MPOs of one concrete type: the
-# operators are promoted to a common scalar and storage type, and then bucketed by type (i.e. by
-# number of sites), such that the decomposition is compiled only once per bucket. This part
-# handles arbitrary collections of terms, and is therefore neither specialized nor inferred.
+# Turn every term into `indices => mpo`, with all MPOs of one concrete type. The terms are
+# bucketed by operator type, i.e. by number of sites, such that the decomposition is compiled
+# once per bucket. This handles arbitrary collections of terms, so it is neither specialized
+# nor inferred.
 Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(local_operators))
-    terms = collect(Any, local_operators)
-    types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O) in terms]
-    S = spacetype(first(types))
-    all(O -> spacetype(O) === S, types) ||
-        throw(ArgumentError("all operators should have the same spacetype"))
+    terms = Any[Base.inferencebarrier(_local_term)(lattice, term) for term in local_operators]
+    isempty(terms) && throw(ArgumentError("no operators given"))
+    types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O, _) in terms]
+    all(O -> isconcretetype(O) && O <: AbstractTensorMap, types) ||
+        throw(ArgumentError("operators should be concretely typed tensors or MPOs thereof"))
     T = _mpo_tensortype(types)
+    isnothing(T) && throw(ArgumentError("operators should have the same spacetype"))
+    E = mapreduce(term -> typeof(term[3]), promote_type, terms; init = scalartype(T))
+    E === scalartype(T) || (T = tensormaptype(spacetype(T), 2, 2, similarstoragetype(T, E)))
 
-    # repeated operators are promoted only once, such that they stay identical
+    # promote every operator only once, such that repeated operators stay identical
     promoted = IdDict{Any, Any}()
-    # one vector of terms per operator type, in order of appearance
-    category_types = Type[]
     categories = Any[]
-    for (inds, O) in terms
+    for (inds, O, λ) in terms
         O′ = get!(() -> Base.inferencebarrier(_promote_operator)(T, O), promoted, O)
-        i = findfirst(TO -> TO === typeof(O′), category_types)
+        isone(λ) || (O′ = _scale_last(O′, convert(scalartype(T), λ)))
+        TP = Pair{Vector{Int}, typeof(O′)}
+        i = findfirst(category -> eltype(category) === TP, categories)
         if isnothing(i)
-            push!(category_types, typeof(O′))
-            push!(categories, Pair{Vector{Int}, typeof(O′)}[])
+            push!(categories, TP[])
             i = lastindex(categories)
         end
-        push!(categories[i], _linear_indices(lattice, inds) => O′)
+        push!(categories[i], inds => O′)
     end
 
     decomposed = Pair{Vector{Int}, FiniteMPO{T}}[]
@@ -526,8 +528,8 @@ Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(loc
     return decomposed
 end
 
-# The type of the MPO tensors for operators of the given types, or `nothing` if it can't be
-# determined from these types alone. Used both at runtime, and to infer the constructed type.
+# The MPO tensor type for operators of the given types, or `nothing` if these don't determine
+# it. Also used to infer the constructed type.
 function _mpo_tensortype(operator_types)
     types = map(O -> O <: FiniteMPO ? eltype(O) : O, operator_types)
     !isempty(types) && all(O -> isconcretetype(O) && O <: AbstractTensorMap, types) ||
@@ -539,9 +541,8 @@ function _mpo_tensortype(operator_types)
     return tensormaptype(S, 2, 2, A)
 end
 
-# The type of the Hamiltonian constructed from terms of type `LO`, as far as it is determined by
-# that type, such that the constructors remain inferrable despite the barriers in between. This
-# is a pure function of types, which inference can therefore evaluate at compile time.
+# The Hamiltonian type as far as determined by the type `LO` of the terms, which keeps the
+# constructors inferrable despite the barriers. `:foldable` lets inference evaluate it.
 Base.@assume_effects :foldable function _hamiltoniantype(::Type{H}, ::Type{LO}) where {H, LO}
     T = _mpo_tensortype(_operator_types(LO))
     return isnothing(T) ? H : H{jordanmpotensortype(T)}
@@ -559,11 +560,9 @@ function _promote_operator(::Type{T}, O::AbstractTensorMap) where {T}
     return O isa TO ? O : copy!(TO(undef, space(O)), O)
 end
 
-# Decompose every operator of a single category into an MPO. Proportional operators are only
-# decomposed once, and share their MPO tensors with the scalar factor absorbed into the last one.
-# Terms that differ only in their prefactor can then share their virtual channels in
-# `_assign_channels!`, which the decompositions themselves do not guarantee: the SVDs of two
-# proportional operators need not be related by that same scalar.
+# Decompose the operators into MPOs, once per set of proportional operators. These share their
+# tensors, with the factor in the last one, such that `_assign_channels!` recognizes them: the
+# SVDs of proportional operators need not be related by that factor.
 _decompose_category(::Type{T}, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}) where {T} = terms
 function _decompose_category(::Type{T}, terms::Vector{<:Pair{Vector{Int}}}) where {T}
     operators = last.(terms)
@@ -571,20 +570,16 @@ function _decompose_category(::Type{T}, terms::Vector{<:Pair{Vector{Int}}}) wher
     representatives = Int[]
     norms² = real(scalartype(T))[]
     for (k, O) in enumerate(operators)
-        # an operator that is handed in more than once is recognised without any arithmetic
         r = findfirst(i -> operators[i] === O, representatives)
         if !isnothing(r)
             mpos[k] = mpos[representatives[r]]
             continue
         end
-        # otherwise every representative costs one inner product
         n² = real(inner(O, O))
         for (i, n²_i) in zip(representatives, norms²)
             λ = _proportionality(O, operators[i]; norm_squared_new = n², norm_squared_old = n²_i)
             isnothing(λ) && continue
-            Os = parent(mpos[i])
-            mpos[k] = isone(λ) ? mpos[i] :
-                FiniteMPO([j == lastindex(Os) ? λ * Os[j] : Os[j] for j in eachindex(Os)])
+            mpos[k] = isone(λ) ? mpos[i] : _scale_last(mpos[i], λ)
             break
         end
         isassigned(mpos, k) && continue
@@ -595,35 +590,26 @@ function _decompose_category(::Type{T}, terms::Vector{<:Pair{Vector{Int}}}) wher
     return [first(term) => mpo for (term, mpo) in zip(terms, mpos)]
 end
 
-"""
-    _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
+function _scale_last(mpo::FiniteMPO, λ)
+    Os = copy(parent(mpo))
+    Os[end] = λ * Os[end]
+    return FiniteMPO(Os)
+end
 
-Distribute the instantiated local MPOs `local_mpos` over the virtual channels of the Jordan
-block form, storing the resulting graph of operators in `nonzero_keys` and `nonzero_opps`.
-
-Terms are inserted one at a time, from left to right. Whenever the next operator of a term
-coincides -- up to a scalar factor -- with an edge that is already present at that site and
-starts from the same channel, that channel is reused instead of opening up a new one, and the
-scalar is carried along to be absorbed into the final operator of the term. This is what keeps
-the bond dimension of e.g. a long-range interaction linear instead of quadratic in its range:
-all terms that start out the same way share a single channel until they part ways.
-
-The same comparison is made for the operators that terminate a term, where a match means that
-the two terms are linearly dependent: those are added together into a single edge, instead of
-two edges that are only summed when the tensors are filled in.
-
-Because a channel is only ever created for a unique combination of site, incoming channel and
-operator, every channel is reached by exactly one sequence of operators. Sharing channels
-between terms can therefore never generate paths that do not correspond to a requested term.
-"""
+# Distribute the local MPOs over the virtual channels, storing per site the channel pairs
+# `(key_L, key_R)` and the operators on them; `key_R == 0` denotes the last channel.
+#
+# A term reuses an existing channel whenever its next operator is proportional to an edge from
+# the same incoming channel, carrying the factor along to its final operator. Terms that start
+# out the same thus share channels, which keeps e.g. long-range interactions linear in their
+# range. Proportional final operators are merged into a single edge. Since every channel is
+# created for a unique combination of site, incoming channel and operator, sharing can never
+# generate paths that don't correspond to a term.
 function _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
     L = length(nonzero_keys)
-    # index the edges at every site by their incoming channel, such that a new operator only
-    # has to be compared against the few edges it could possibly share. Edges terminating on
-    # `IdR` are kept separate, since those can only ever be merged with one another
+    # edges per site, indexed by incoming channel, and kept separately for edges onto `IdR`
     outgoing = [Dict{Int, Vector{Int}}() for _ in 1:L]
     terminating = [Dict{Int, Vector{Int}}() for _ in 1:L]
-    # the channels already handed out at every site
     pools = [ChannelPool() for _ in 1:L]
 
     for (sites, local_mpo) in local_mpos
@@ -634,8 +620,6 @@ function _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
             keys_site, opps_site = nonzero_keys[site], nonzero_opps[site]
 
             if i == length(local_mpo)
-                # the final operator always drops back onto the last channel, and is where
-                # the accumulated scalar of all shared edges ends up
                 O_final = isone(coeff) ? O : coeff * O
                 edges = get!(Vector{Int}, terminating[mod1(site, L)], key_L)
                 merged = false
@@ -679,58 +663,53 @@ function _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
     return nonzero_keys, nonzero_opps
 end
 
+# The channel graph of the terms, shared between the finite and infinite case
+function _channel_graph(lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}) where {T}
+    local_mpos = [_local_mpo(lattice, inds, mpo) for (inds, mpo) in terms]
+    sort!(local_mpos; by = x -> length(x[1]))
+    nonzero_keys = similar(lattice, Vector{NTuple{2, Int}})
+    nonzero_opps = similar(lattice, Vector{Union{T, scalartype(T)}})
+    for i in eachindex(nonzero_keys)
+        nonzero_keys[i] = NTuple{2, Int}[]
+        nonzero_opps[i] = Union{T, scalartype(T)}[]
+    end
+    return _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
+end
+
+# not `one(S)`, since the unit can depend on the space for multifusion categories
+function _unitspace(lattice)
+    P = first(lattice)
+    P = P isa ProductSpace ? P[length(P)] : P
+    V = rightunitspace(P)
+    @assert V == leftunitspace(P) "only diagonal hamiltonians allowed"
+    return V
+end
+
 function _find_first_mpotensor(Ws)
-    for W in Ws
-        for x in W
-            if x isa MPOTensor
-                return x
-            end
-        end
+    for W in Ws, x in W
+        x isa MPOTensor && return x
     end
     return nothing
 end
 
 function FiniteMPOHamiltonian(lattice::AbstractArray{<:VectorSpace}, local_operators)
     terms = _decompose_operators(lattice, local_operators)
-    # everything from here on is concretely typed, and is only inferred as such
     H = Base.inferencebarrier(_finite_mpohamiltonian)(lattice, terms)
     return H::_hamiltoniantype(FiniteMPOHamiltonian, typeof(local_operators))
 end
 function _finite_mpohamiltonian(
         lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
     ) where {T}
-    # partial sort by interaction range
-    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
-    sort!(local_mpos; by = x -> length(x[1]))
+    nonzero_keys, nonzero_opps = _channel_graph(lattice, terms)
 
-    # initialize vectors for storing the data
-    # TODO: generalize to weird lattice types
-    TO = Union{T, scalartype(T)}
-    nonzero_keys = Vector{Vector{NTuple{2, Int}}}(undef, length(lattice))
-    nonzero_opps = Vector{Vector{TO}}(undef, length(lattice))
-    for i in eachindex(nonzero_keys)
-        nonzero_keys[i] = NTuple{2, Int}[]
-        nonzero_opps[i] = TO[]
-    end
-
-    _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
-
-    # construct the sparse MPO
     S = spacetype(T)
-
-    # avoid using one(S)
-    P = first(lattice)
-    P = P isa ProductSpace ? P[length(P)] : P
-    _rightunit = rightunitspace(P)
-    @assert _rightunit == leftunitspace(P) "only diagonal hamiltonians allowed"
-
+    unit = _unitspace(lattice)
     virtualsumspaces = Vector{SumSpace{S}}(undef, length(lattice) + 1)
-    virtualsumspaces[1] = SumSpace(fill(_rightunit, 1))
-    virtualsumspaces[end] = SumSpace(fill(_rightunit, 1))
-
+    virtualsumspaces[1] = SumSpace(fill(unit, 1))
+    virtualsumspaces[end] = SumSpace(fill(unit, 1))
     for i in 1:(length(lattice) - 1)
         n_channels = maximum(last, nonzero_keys[i]; init = 1) + 1
-        V = SumSpace(fill(_rightunit, n_channels))
+        V = SumSpace(fill(unit, n_channels))
         if n_channels > 2
             for ((key_L, key_R), O) in zip(nonzero_keys[i], nonzero_opps[i])
                 V[key_R == 0 ? end : key_R] = if O isa T
@@ -756,50 +735,26 @@ end
 function InfiniteMPOHamiltonian(lattice′::AbstractArray{<:VectorSpace}, local_operators)
     lattice = PeriodicVector(lattice′)
     terms = _decompose_operators(lattice, local_operators)
-    # everything from here on is concretely typed, and is only inferred as such
     H = Base.inferencebarrier(_infinite_mpohamiltonian)(lattice, terms)
     return H::_hamiltoniantype(InfiniteMPOHamiltonian, typeof(local_operators))
 end
 function _infinite_mpohamiltonian(
         lattice, terms::Vector{Pair{Vector{Int}, FiniteMPO{T}}}
     ) where {T}
-    # partial sort by interaction range
-    local_mpos = [instantiate_operator(lattice, inds, mpo) for (inds, mpo) in terms]
-    sort!(local_mpos; by = x -> length(x[1]))
+    nonzero_keys, nonzero_opps = _channel_graph(lattice, terms)
 
-    # initialize vectors for storing the data
-    # TODO: generalize to weird lattice types
-    TO = Union{T, scalartype(T)}
-    nonzero_keys = PeriodicVector{Vector{NTuple{2, Int}}}(undef, length(lattice))
-    nonzero_opps = PeriodicVector{Vector{TO}}(undef, length(lattice))
-    for i in eachindex(nonzero_keys)
-        nonzero_keys[i] = NTuple{2, Int}[]
-        nonzero_opps[i] = TO[]
-    end
-
-    _assign_channels!(nonzero_keys, nonzero_opps, local_mpos)
-
-    # construct the sparse MPO
     S = spacetype(T)
-
-    # construct the virtual spaces
-    MissingS = Union{Missing, S}
+    unit = _unitspace(lattice)
     operator_size = maximum(K -> maximum(last, K; init = 1) + 1, nonzero_keys)
     virtualspaces = PeriodicArray(
-        [Vector{MissingS}(missing, operator_size) for _ in 1:length(nonzero_keys)]
+        [Vector{Union{Missing, S}}(missing, operator_size) for _ in 1:length(nonzero_keys)]
     )
-    # avoid using one(S)
-    P = first(lattice)
-    P = P isa ProductSpace ? P[length(P)] : P
-    _rightunit = rightunitspace(P)
-    @assert _rightunit == leftunitspace(P) "only diagonal hamiltonians allowed"
-
     for V in virtualspaces
-        V[1] = _rightunit
-        V[end] = _rightunit
+        V[1] = unit
+        V[end] = unit
     end
 
-    # start by filling in tensors -> space information available
+    # the spaces adjacent to a tensor are fixed by that tensor
     for i in 1:length(lattice)
         for j in findall(x -> x isa T, nonzero_opps[i])
             key_L, key_R′ = nonzero_keys[i][j]
@@ -819,7 +774,7 @@ function _infinite_mpohamiltonian(
         end
     end
 
-    # fill in the rest of the virtual spaces
+    # propagate those along the identity edges, which can wrap around the unit cell
     ischanged = true
     while ischanged
         ischanged = false
@@ -842,10 +797,8 @@ function _infinite_mpohamiltonian(
         end
     end
 
-    foreach(Base.Fix2(replace!, missing => _rightunit), virtualspaces)
-    virtualsumspaces = map(virtualspaces) do V
-        return SumSpace(collect(S, V))
-    end
+    foreach(Base.Fix2(replace!, missing => unit), virtualspaces)
+    virtualsumspaces = map(V -> SumSpace(collect(S, V)), virtualspaces)
 
     TW = jordanmpotensortype(T)
     Os = map(1:length(lattice)) do site
@@ -857,8 +810,6 @@ function _infinite_mpohamiltonian(
     return InfiniteMPOHamiltonian(PeriodicArray(Os))
 end
 
-# Construct the Jordan block MPO tensor with the given virtual and physical spaces, from the
-# operators `opps` placed on the channels `keys`. Shared between the finite and infinite case.
 function _jordan_mpotensor(::Type{TW}, V_left, P, V_right, keys, opps) where {TW}
     O = TW(undef, V_left * P ← P * V_right)
     for ((key_L, key_R′), o) in zip(keys, opps)
