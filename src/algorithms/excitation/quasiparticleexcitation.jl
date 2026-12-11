@@ -109,13 +109,13 @@ Create and optimize infinite quasiparticle states.
   [`DiskStorage`](@ref) if these are, and never touch the disk otherwise
 """
 function excitations(
-        H, alg::QuasiparticleAnsatz, momentum::Number, lmps::InfiniteMPS,
-        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps::InfiniteMPS = lmps,
+        H, alg::QuasiparticleAnsatz, momentum::Number, lmps::Union{InfiniteMPS, MultilineMPS},
+        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps = lmps,
         renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
         sector = leftunit(lmps), kwargs...
     )
-    ϕ₀ = LeftGaugedQP(rand, lmps, rmps; sector, momentum)
-    return excitations(H, alg, ϕ₀, lenvs, renvs; kwargs...)
+    H′, ϕ₀, lenvs′, renvs′ = quasiparticle_problem(H, momentum, lmps, lenvs, rmps, renvs; sector)
+    return excitations(H′, alg, ϕ₀, lenvs′, renvs′; kwargs...)
 end
 function excitations(
         H, alg::QuasiparticleAnsatz, momenta, lmps,
@@ -124,36 +124,57 @@ function excitations(
         verbosity = Defaults.verbosity, num = 1,
         sector = leftunit(lmps), parallel = true, kwargs...
     )
-    # wrapper to evaluate sector as positional argument
-    Toutput = let
-        function wrapper(H, alg, p, lmps, lenvs, rmps, renvs, sector; kwargs...)
-            return excitations(
-                H, alg, p, lmps, lenvs, rmps, renvs; sector, kwargs...
-            )
-        end
-        Core.Compiler.return_type(
-            wrapper, Tuple{
-                typeof(H), typeof(alg), eltype(momenta), typeof(lmps),
-                typeof(lenvs), typeof(rmps), typeof(renvs), typeof(sector),
-            }
-        )
-    end
+    # a single quasiparticle serves as the initial guess for every momentum
+    H′, ϕ₀, lenvs′, renvs′ =
+        quasiparticle_problem(H, first(momenta), lmps, lenvs, rmps, renvs; sector)
 
-    results = similar(momenta, Toutput)
+    # The type of the solutions is spelled out, since inferring it means inferring the entire
+    # solve, which is extremely slow. Arnoldi returns complex eigenpairs, Lanczos real eigenvalues.
+    S = scalartype(ϕ₀)
+    TE, Tϕ = alg.alg isa KrylovKit.Lanczos ? (real(S), typeof(ϕ₀)) :
+        (complex(S), typeof(zerovector(ϕ₀, complex(S))))
+    results = similar(momenta, Tuple{Vector{TE}, Vector{Tϕ}})
+
     scheduler = parallel ? :greedy : :serial
     tmap!(results, momenta; scheduler) do momentum
-        E, ϕ = excitations(
-            H, alg, momentum, lmps, lenvs, rmps, renvs; num, kwargs...,
-            sector
-        )
+        ϕ = with_momentum(ϕ₀, momentum)
+        E, ϕs = excitations(H′, alg, ϕ, lenvs′, renvs′; num, kwargs...)
         verbosity ≥ VERBOSE_CONV && @info "Found excitations for momentum = $(momentum)"
-        return E, ϕ
+        return E, ϕs
     end
 
     Ep = permutedims(reduce(hcat, map(x -> x[1][1:num], results)))
     Bp = permutedims(reduce(hcat, map(x -> x[2][1:num], results)))
 
     return Ep, Bp
+end
+
+# The operator, initial quasiparticle and environments for the excitations at `momentum`.
+# Infinite MPOs are solved as multiline problems.
+function quasiparticle_problem(H, momentum, lmps, lenvs, rmps, renvs; sector)
+    return H, LeftGaugedQP(rand, lmps, rmps; sector, momentum), lenvs, renvs
+end
+function quasiparticle_problem(
+        H::MPO, momentum, lmps::InfiniteMPS, lenvs, rmps::InfiniteMPS, renvs; sector
+    )
+    multiline_H = convert(MultilineMPO, H)
+    multiline_lmps = convert(MultilineMPS, lmps)
+    lenvs′ = Multiline([lenvs])
+    if lmps === rmps
+        multiline_rmps = multiline_lmps
+        renvs′ = lenvs′
+    else
+        multiline_rmps = convert(MultilineMPS, rmps)
+        renvs′ = Multiline([renvs])
+    end
+    return quasiparticle_problem(
+        multiline_H, momentum, multiline_lmps, lenvs′, multiline_rmps, renvs′; sector
+    )
+end
+function quasiparticle_problem(
+        H::MultilineMPO, momentum, lmps::MultilineMPS, lenvs, rmps, renvs; sector
+    )
+    return H, LeftGaugedQP(randn, lmps, rmps; sector, momentum), lenvs, renvs
 end
 
 ################################################################################
@@ -266,39 +287,6 @@ function excitations(
     # Infer `lenvs` in function body as it depends on `solver`.
     lenvs = environments(ϕ₀.left_gs, H, ϕ₀.left_gs; storage = MemoryStorage(), kwargs...)
     return excitations(H, alg, ϕ₀, lenvs; num, kwargs...)
-end
-
-function excitations(
-        H::MPO, alg::QuasiparticleAnsatz, momentum::Real, lmps::InfiniteMPS,
-        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps::InfiniteMPS = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
-        kwargs...
-    )
-    multiline_H = convert(MultilineMPO, H)
-    multiline_lmps = convert(MultilineMPS, lmps)
-    lenvs′ = Multiline([lenvs])
-    if lmps === rmps
-        multiline_rmps = multiline_lmps
-        renvs′ = lenvs′
-    else
-        multiline_rmps = convert(MultilineMPS, rmps)
-        renvs′ = Multiline([renvs])
-    end
-
-    return excitations(
-        multiline_H, alg, momentum, multiline_lmps, lenvs′, multiline_rmps, renvs′;
-        kwargs...
-    )
-end
-
-function excitations(
-        H::MultilineMPO, alg::QuasiparticleAnsatz, momentum::Real, lmps::MultilineMPS,
-        lenvs = environments(lmps, H, lmps; storage = MemoryStorage()), rmps = lmps,
-        renvs = lmps === rmps ? lenvs : environments(rmps, H, rmps; storage = MemoryStorage());
-        sector = leftunit(lmps), kwargs...
-    )
-    ϕ₀ = LeftGaugedQP(randn, lmps, rmps; sector, momentum)
-    return excitations(H, alg, ϕ₀, lenvs, renvs; kwargs...)
 end
 
 ################################################################################

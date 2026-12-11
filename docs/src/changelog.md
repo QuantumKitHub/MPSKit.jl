@@ -17,7 +17,7 @@ When making changes to this project, please update the "Unreleased" section with
 
 When releasing a new version, move the "Unreleased" changes to a new version section with the release date.
 
-## [Unreleased](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.1...HEAD)
+## [Unreleased](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.2...HEAD)
 
 ### Added
 
@@ -32,9 +32,6 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   accept it through the `storage` keyword of `environments`. Finite environments in `DiskStorage`
   do not cache the prepared halves of the effective Hamiltonians, which would live on the heap and
   can be several times larger than the environments; they are recomputed at every local update.
-- `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, `VUMPS`, `VOMPS`, `DMRGSolve`, `DMRGSolve2` and
-  `DynamicalDMRG` take a `miniter` keyword (default `1`): the minimal number of iterations before
-  the algorithm may stop on convergence. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
 
 ### Changed
 
@@ -111,11 +108,6 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   and compacted, so repeated products neither allocate on the heap nor grow the files. Nothing
   changes, and no file is created, for `MemoryStorage`. `excitations` with `QuasiparticleAnsatz`
   and `FiniteExcited` accept a `storage` keyword, and `EffectiveExcitationHamiltonian` a `storage`.
-- `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
-  projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
-  rejects as boxed captures. They are now computed one after the other within each site, as in the
-  other VOMPS and VUMPS local updates; sites still run concurrently.
-- `leading_boundary` with `IDMRG` or `IDMRG2` no longer overwrites the initial state it is given. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
 
 ### Performance
 
@@ -126,8 +118,56 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   environments, only keep the environment that is currently needed, rather than constructing and
   retaining those at all sites. The same holds for `expectation_value` of a `LinearCombination` or
   `LazySum` of such operators.
-- Constructing an `MPOHamiltonian` from local operators compiles about twice as fast on
-  Julia 1.13 and 1.14. ([#554](https://github.com/QuantumKitHub/MPSKit.jl/pull/554))
+
+## [0.14.2](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.1...v0.14.2) - 2026-12-08
+
+### Added
+
+- `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, `VUMPS`, `VOMPS`, `DMRGSolve`, `DMRGSolve2` and
+  `DynamicalDMRG` take a `miniter` keyword (default `1`): the minimal number of iterations before
+  the algorithm may stop on convergence. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
+- Makie.jl plotting functions `entanglement_plot` and `transfer_plot`, and their mutating
+  counterparts `entanglement_plot!` and `transfer_plot!`, through a new `MPSKitMakieExt` package
+  extension that is loaded with any Makie backend (e.g. `using CairoMakie`). ([#428](https://github.com/QuantumKitHub/MPSKit.jl/pull/428))
+- `fidelity_susceptibility(state, H₀, Vs, alg, [envs])` accepts the linear solver `alg` for the
+  excitations explicitly; the keyword version uses `GMRES(; maxiter, tol)`. ([#566](https://github.com/QuantumKitHub/MPSKit.jl/pull/566))
+
+### Changed
+
+- Quasiparticles on top of infinite MPS (`LeftGaugedQP` and `RightGaugedQP`) are always complex,
+  so `excitations` of a real infinite MPS return complex quasiparticles, also at zero momentum. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
+
+### Deprecated
+
+- The Plots.jl recipes `entanglementplot` and `transferplot`, in favor of the Makie.jl based
+  `entanglement_plot` and `transfer_plot`. RecipesBase is now a weak dependency, so these are
+  only available once Plots.jl is loaded. ([#428](https://github.com/QuantumKitHub/MPSKit.jl/pull/428))
+
+### Fixed
+
+- `approximate` with `VOMPS` no longer throws under a multithreaded scheduler: the AC and C
+  projections of a site were assigned from within nested `tforeach` closures, which OhMyThreads
+  rejects as boxed captures. They are now computed one after the other within each site, as in the
+  other VOMPS and VUMPS local updates; sites still run concurrently. ([#558](https://github.com/QuantumKitHub/MPSKit.jl/pull/558))
+- `leading_boundary` with `IDMRG` or `IDMRG2` no longer overwrites the initial state it is given. ([#562](https://github.com/QuantumKitHub/MPSKit.jl/pull/562))
+- `complex(::WindowMPS)` no longer throws an `UndefVarError` when the left and right
+  environments differ. ([#560](https://github.com/QuantumKitHub/MPSKit.jl/pull/560))
+- Constructing an `MPOHamiltonian` from operators with different scalar or storage types (e.g.
+  real and complex copies of one operator), from adjoint tensors, or with a single
+  `CartesianIndex` as index no longer errors: operators are promoted to a common type first. ([#557](https://github.com/QuantumKitHub/MPSKit.jl/pull/557))
+- The first call of `fidelity_susceptibility` no longer takes up to tens of minutes to compile on
+  Julia 1.13 (e.g. 19 s instead of 800 s for the transverse-field Ising test), which made the
+  test suite time out since [#557](https://github.com/QuantumKitHub/MPSKit.jl/pull/557). ([#566](https://github.com/QuantumKitHub/MPSKit.jl/pull/566))
+- `excitations` of a real infinite MPS no longer throws an `InexactError` at nonzero momentum. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
+
+### Performance
+
+- Constructing an `MPOHamiltonian` from local operators compiles considerably faster and
+  allocates less, most of all for finite chains on Julia 1.12 (150 s → 10 s for an SU(2)
+  Heisenberg chain). The constructors are inferrable for tuples and concretely typed vectors of
+  terms. ([#554](https://github.com/QuantumKitHub/MPSKit.jl/pull/554), [#557](https://github.com/QuantumKitHub/MPSKit.jl/pull/557))
+- `excitations` for a list of momenta computes the initial quasiparticle (and its null spaces)
+  only once, and spells out its output type instead of inferring the entire solve. ([#567](https://github.com/QuantumKitHub/MPSKit.jl/pull/567))
 
 ## [0.14.1](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.0...v0.14.1) - 2026-11-02
 
@@ -227,9 +267,6 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
   `expectation_value(::InfiniteMPS, ::InfiniteMPO)` forwards here. ([#508](https://github.com/QuantumKitHub/MPSKit.jl/pull/508))
 - `InfiniteMultilineMPS`/`FiniteMultilineMPS` and `InfiniteMultilineMPO`/`FiniteMultilineMPO`
   aliases for multiline objects with infinite or finite lines. ([#508](https://github.com/QuantumKitHub/MPSKit.jl/pull/508))
-- Makie.jl plotting functions `entanglement_plot` and `transfer_plot`, and their mutating
-  counterparts `entanglement_plot!` and `transfer_plot!`, through a new `MPSKitMakieExt` package
-  extension that is loaded with any Makie backend (e.g. `using CairoMakie`). ([#428](https://github.com/QuantumKitHub/MPSKit.jl/pull/428))
 
 ### Changed
 
@@ -301,9 +338,6 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 ### Deprecated
 
 - `DynamicTols.updatetol(alg, iter, ϵ)`; use `DynamicTols.adapt_solver(alg; iter, g_global = ϵ)` instead. ([#455](https://github.com/QuantumKitHub/MPSKit.jl/pull/455))
-- The Plots.jl recipes `entanglementplot` and `transferplot`, in favor of the Makie.jl based
-  `entanglement_plot` and `transfer_plot`. RecipesBase is now a weak dependency, so these are
-  only available once Plots.jl is loaded. ([#428](https://github.com/QuantumKitHub/MPSKit.jl/pull/428))
 
 ### Removed
 

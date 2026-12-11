@@ -1,4 +1,5 @@
 
+priority: -5
 steps:
   - label: "Julia {{matrix.julia}} -- {{matrix.queue}}"
     plugins:
