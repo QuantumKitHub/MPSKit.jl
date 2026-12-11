@@ -11,6 +11,7 @@ using TensorKit
 using TensorKit: ℙ
 using LinearAlgebra: dot, norm
 using Random
+using TensorKitTensors.SpinOperators: S_exchange, S_plus_S_min, S_min_S_plus
 
 verbosity_full = 5
 verbosity_conv = 1
@@ -358,4 +359,66 @@ end
         @test ψ″ === ψ′
         @test ψ″.AC == ψ.AC
     end
+end
+
+@testset "WII D_w == 2 cuts and nilpotent compressed blocks" begin
+    dt = 0.01
+
+    function check_wii_mpo(H, dt; imag_flag = false, atol = 1.0e-3)
+        O = make_time_mpo(H, dt, WII(); imaginary_evolution = imag_flag)
+        @test all(1:length(O)) do i
+            all(((_, v),) -> all(isfinite, convert(Array, v)), MPSKit.nonzero_pairs(O[i]))
+        end
+        H_dense = convert(TensorMap, H)
+        O_dense = convert(TensorMap, O)
+        δ = imag_flag ? -dt : -im * dt
+        @test O_dense ≈ exp(δ * H_dense) atol = atol
+        return O
+    end
+
+    # D_w == 2 interior cuts: dimerized 4-site chain (cut 2 has D_w == 2) and isolated site 1 (cut 1 has D_w == 2)
+    for sym in (Trivial, U1Irrep)
+        h_xy = -(S_plus_S_min(ComplexF64, sym; spin = 1 // 2) + S_min_S_plus(ComplexF64, sym; spin = 1 // 2))
+        P = space(h_xy, 1)
+        Z = S_z(ComplexF64, sym; spin = 1 // 2)
+
+        H_dimer = FiniteMPOHamiltonian(fill(P, 4), (1, 2) => h_xy, (3, 4) => h_xy)
+        H_dimer_c = changebonds(H_dimer, SvdCut(; trunc = trunctol(; atol = 1.0e-12)))
+        @test size(H_dimer_c[2], 4) == 2
+
+        H_iso = FiniteMPOHamiltonian(fill(P, 4), (1,) => 0.3 * Z, (2, 3) => h_xy, (3, 4) => h_xy)
+        H_iso_c = changebonds(H_iso, SvdCut(; trunc = trunctol(; atol = 1.0e-12)))
+        @test size(H_iso_c[1], 4) == 2
+
+        for imag_flag in (false, true)
+            O_dimer = check_wii_mpo(H_dimer_c, dt; imag_flag, atol = 1.0e-10)
+            @test dim(left_virtualspace(O_dimer, 2)) >= 2
+            @test dim(left_virtualspace(O_dimer, 4)) >= 2
+
+            O_iso = check_wii_mpo(H_iso_c, dt; imag_flag, atol = 1.0e-3)
+            @test dim(left_virtualspace(O_iso, 3)) >= 2
+        end
+    end
+
+    # Nilpotent compressed WIIStep block with ~1e-38 roundoff (used to yield NaN via KrylovKit.exponentiate)
+    h_u1 = S_exchange(ComplexF64, U1Irrep; spin = 1 // 2)
+    P_u1 = space(h_u1, 1)
+    H_nil = changebonds(
+        FiniteMPOHamiltonian(fill(P_u1, 4), (i, i + 1) => h_u1 for i in 1:3),
+        SvdCut(; trunc = trunctol(; atol = 1.0e-12))
+    )
+    # Inject 1e-38 subdiagonal roundoff into the nilpotent A block at site 2
+    A2 = H_nil[2][2, 1, 1, 2]
+    H_nil[2][2, 1, 1, 2] = A2 + 1.0e-38 * MPSKit.randomize!(similar(A2))
+    for imag_flag in (false, true)
+        check_wii_mpo(H_nil, dt; imag_flag, atol = 1.0e-3)
+    end
+
+    # InfiniteMPOHamiltonian with D_w == 2 (onsite only, and 2-site dimerized unit cell)
+    Z_t = S_z(ComplexF64, Trivial; spin = 1 // 2)
+    P_t = space(Z_t, 1)
+    H_inf_onsite = InfiniteMPOHamiltonian(PeriodicVector([P_t]), (1,) => 0.5 * Z_t)
+    @test size(H_inf_onsite[1], 1) == 2 && size(H_inf_onsite[1], 4) == 2
+    O_inf_onsite = make_time_mpo(H_inf_onsite, dt, WII())
+    @test all(isfinite, convert(Array, O_inf_onsite[1][1, 1, 1, 1]))
 end

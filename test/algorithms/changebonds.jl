@@ -130,6 +130,60 @@ end
     @test abs(dot(state, state_re)) ≈ 1 atol = 1.0e-8
 end
 
+@testset "SketchedExpand U(1) rank-deficient blocks and isometricity" begin
+    Random.seed!(4321)
+    L = 6
+    H_heis = heisenberg_XXX(ComplexF64, U1Irrep; spin = 1 // 2, L)
+    P = physicalspace(H_heis, 1)
+    h_ex = S_exchange(ComplexF64, U1Irrep; spin = 1 // 2)
+    # Decoupled Hamiltonian leaves interior bonds with zero expansion content
+    H_dec = FiniteMPOHamiltonian(fill(P, L), (1, 2) => h_ex, (5, 6) => h_ex)
+
+    # Multi-sector U(1) state with unequal left/right complements and a product-like state
+    Vs_multi = [
+        U1Space(-1 // 2 => 1, 1 // 2 => 1),
+        U1Space(-1 => 1, 0 => 1, 1 => 1),
+        U1Space(-1 // 2 => 1, 1 // 2 => 1),
+        U1Space(-1 => 1, 0 => 1, 1 => 1),
+        U1Space(-1 // 2 => 1, 1 // 2 => 1),
+    ]
+    ψ_multi = FiniteMPS(rand, ComplexF64, fill(P, L), Vs_multi)
+    Vs_neel = [U1Space((isodd(i) ? 1 // 2 : 0) => 1) for i in 1:(L - 1)]
+    ψ_neel = FiniteMPS(ComplexF64, fill(P, L), Vs_neel)
+
+    function check_isometric(ψ)
+        for i in 1:length(ψ)
+            AL = ψ.AL[i]
+            @test AL' * AL ≈ id(only(domain(AL))) atol = 1.0e-12
+            ARt = MPSKit._transpose_tail(ψ.AR[i])
+            @test ARt * ARt' ≈ id(only(codomain(ARt))) atol = 1.0e-12
+        end
+    end
+
+    for (ψ, H) in ((ψ_multi, H_dec), (ψ_multi, H_heis), (ψ_neel, H_heis)), oversampling in (0, 4)
+        alg = SketchedExpand(; trunc = truncrank(4), oversampling)
+        ψ_r, = changebonds(ψ, H, alg)
+        @test norm(ψ_r) ≈ 1
+        @test abs(dot(ψ, ψ_r)) ≈ 1 atol = 1.0e-8
+        check_isometric(ψ_r)
+
+        # Also exercise the :left changebond! sweep directly
+        ψ_l = copy(ψ)
+        envs_l = environments(ψ_l, H, ψ_l; storage = MPSKit.MemoryStorage())
+        for site in length(ψ_l):-1:2
+            MPSKit.changebond!(site, Val(:left), ψ_l, H, alg, envs_l)
+        end
+        @test norm(ψ_l) ≈ 1
+        @test abs(dot(ψ, ψ_l)) ≈ 1 atol = 1.0e-8
+        check_isometric(ψ_l)
+
+        # And CBE-TDVP which alternates right/left expansion sweeps
+        ψ_t, = timestep(ψ, H, 0.0, 0.05, TDVP(; alg_expand = alg, trunc = truncrank(8)))
+        @test norm(ψ_t) ≈ 1
+        check_isometric(ψ_t)
+    end
+end
+
 # density-matrix-style MPS: each site carries two physical legs (ket ⊗ bra). The operator-free
 # bond-change algorithms (`RandExpand` expansion, `SvdCut` truncation) must handle the extra
 # physical leg. Operator-based expanders (`OptimalExpand`/`SketchedExpand`) make use of a
@@ -312,6 +366,11 @@ end
     ψ2 = changebonds(ψ, RandExpand(; trunc = truncrank(2)))
     @test ψ2 isa InfiniteMPS
     @test norm(ψ2) ≈ 1
+
+    ψ3, = changebonds(ψ, H, SketchedExpand(; trunc = truncrank(2)); style = :three_s)
+    @test ψ3 isa InfiniteMPS
+    @test norm(ψ3) ≈ 1
+    @test all(i -> MPSKit.isfullrank(ψ3.AL[i]) && MPSKit.isfullrank(ψ3.AR[i]), 1:3)
 end
 
 @testset "finite changebonds! with environments: $name, $kind" for (name, alg) in [

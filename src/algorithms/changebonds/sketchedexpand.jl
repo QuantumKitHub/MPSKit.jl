@@ -39,7 +39,7 @@ Used as the `algorithm` argument of [`changebonds`](@ref) and [`changebonds!`](@
 * [Gleis et al. Phys. Rev. Lett. 130, 246402 (2023)](@cite gleis2023)
 """
 @kwdef struct SketchedExpand{S, B} <: Algorithm
-    "algorithm used to orthonormalize the sketched complement (passed as the `alg` of `left_orth!`/`right_orth!`); `nothing` selects QR without oversampling and an SVD-based decomposition otherwise"
+    "algorithm used to orthonormalize the sketched complement (passed as the `alg` of `left_orth!`/`right_orth!`); `nothing` selects `svd_trunc!` with `Defaults.alg_svd()` and a small singular-value tolerance"
     alg_orth::S = nothing
 
     "[truncation strategy](@extref MatrixAlgebraKit.TruncationStrategy) selecting how many directions are *added* to each bond, rather than how much of the bond is kept"
@@ -66,6 +66,24 @@ function sketch_space(V, alg::SketchedExpand)
     return infimum(V, Vk ⊕ Vp), Vk
 end
 
+function _sketched_orth(B, Vℓ, Vk, alg::SketchedExpand, side::Symbol)
+    tol = eps(real(scalartype(B)))^(3 / 4)
+    nrm = norm(B)
+    nrm <= tol && return nothing
+    trunc = dim(Vℓ) == dim(Vk) ? trunctol(; atol = tol) :
+        (truncspace(Vk) & trunctol(; atol = tol))
+    if isnothing(alg.alg_orth)
+        U, _, Vᴴ, _ = svd_trunc!(scale!(B, inv(nrm)); trunc, alg = Defaults.alg_svd())
+        Q = side === :left ? U : Vᴴ
+    elseif side === :left
+        Q, _ = left_orth!(scale!(B, inv(nrm)); trunc, alg = alg.alg_orth)
+    else
+        _, Q = right_orth!(scale!(B, inv(nrm)); trunc, alg = alg.alg_orth)
+    end
+    dim(side === :left ? domain(Q) : codomain(Q)) == 0 && return nothing
+    return Q
+end
+
 # Finite system
 # -------------
 # Rather than forming the two-site update, a random sketch of the orthogonal complement is folded
@@ -81,13 +99,15 @@ function changebond!(
     AL, _, _ = left_gauge(left)        # local left-isometric form
     ARtt = _transpose_tail(right)   # AR is already right-isometric
 
-    # nothing to add when either complement is empty (e.g. edge bonds)
+    # nothing to add when either complement is empty or they share no sectors
     compL = fuse(codomain(AL)) ⊖ only(domain(AL))
     compR = fuse(domain(ARtt)) ⊖ only(codomain(ARtt))
-    (dim(compL) == 0 || dim(compR) == 0) && return ψ
+    comp = infimum(compL, compR)
+    dim(comp) == 0 && return ψ
 
     # random sketch of the left complement, folded into the left environment
-    Vℓ, Vk = sketch_space(compL, alg)
+    Vℓ, Vk = sketch_space(comp, alg)
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return ψ
     Ω = randisometry(scalartype(left), codomain(AL) ← Vℓ)
     Q, _ = qr_compact!(project_complement!(Ω, AL))
     GL = leftenv(envs, site, ψ; alg.backend, allocator) *
@@ -97,13 +117,11 @@ function changebond!(
     )
     Y = Hac * right
 
-    # orthonormalize the sketched right complement, truncating away the oversampling padding
+    # orthonormalize the sketched right complement, dropping zero/near-zero singular values and
+    # truncating away the oversampling padding
     B = project_complement_right!(_transpose_tail(Y), ARtt)
-    if dim(Vℓ) == dim(Vk)        # no oversampling: a plain QR/LQ suffices
-        _, ar_re = right_orth!(B; alg = alg.alg_orth)
-    else
-        _, ar_re = right_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
+    ar_re = _sketched_orth(B, Vℓ, Vk, alg, :right)
+    isnothing(ar_re) && return ψ
 
     # optimal vectors at site+1
     # embed `left` into the enlarged domain (zero weight in the new directions), leaving the state
@@ -125,13 +143,15 @@ function changebond!(
     right = ψ.AC[site]
     _, ARtt = right_orth!(_transpose_tail(right; copy = true); trunc = notrunc())  # local right-isometric form
 
-    # nothing to add when either complement is empty (e.g. edge bonds)
+    # nothing to add when either complement is empty or they share no sectors
     compL = fuse(codomain(left)) ⊖ only(domain(left))
     compR = fuse(domain(ARtt)) ⊖ only(codomain(ARtt))
-    (dim(compL) == 0 || dim(compR) == 0) && return ψ
+    comp = infimum(compL, compR)
+    dim(comp) == 0 && return ψ
 
     # random sketch of the right complement, folded into the right environment
-    Vℓ, Vk = sketch_space(compR, alg)
+    Vℓ, Vk = sketch_space(comp, alg)
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return ψ
     Ω = adjoint(randisometry(scalartype(right), domain(ARtt) ← Vℓ))
     _, Qr_o = lq_compact!(project_complement_right!(Ω, ARtt))
     Qr = _transpose_front(Qr_o)
@@ -142,13 +162,11 @@ function changebond!(
     )
     Y = Hac * left
 
-    # orthonormalize the sketched left complement, truncating away the oversampling padding
+    # orthonormalize the sketched left complement, dropping zero/near-zero singular values and
+    # truncating away the oversampling padding
     B = project_complement!(Y, left)
-    if dim(Vℓ) == dim(Vk)        # no oversampling: a plain QR/LQ suffices
-        Q, _ = left_orth!(B; alg = alg.alg_orth)
-    else
-        Q, _ = left_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
+    Q = _sketched_orth(B, Vℓ, Vk, alg, :left)
+    isnothing(Q) && return ψ
 
     # optimal vectors at site-1
     right_tail = _transpose_tail(right)
@@ -186,7 +204,7 @@ function _sketch_left_2site(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, 
     V_avail = infimum(compL, compR)
     dim(V_avail) == 0 && return nothing
     Vℓ, Vk = sketch_space(V_avail, alg)
-    dim(Vℓ) == 0 && return nothing
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return nothing
     Ω = adjoint(randisometry(scalartype(right), domain(ARtt) ← Vℓ))
     _, Qr_o = lq_compact!(project_complement_right!(Ω, ARtt))
     Qr = _transpose_front(Qr_o)
@@ -194,12 +212,7 @@ function _sketch_left_2site(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, 
     Hac = MPO_AC_Hamiltonian(leftenv(envs, i, ψ), H[i], GR, alg.backend, allocator)
     Y = Hac * ψ.AL[i]
     B = project_complement!(Y, AL)
-    if dim(Vℓ) == dim(Vk)
-        Q_L, _ = left_orth!(B; alg = alg.alg_orth)
-    else
-        Q_L, _ = left_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
-    return Q_L
+    return _sketched_orth(B, Vℓ, Vk, alg, :left)
 end
 
 function _sketch_right_2site(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand, envs, allocator)
@@ -211,19 +224,14 @@ function _sketch_right_2site(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian,
     V_avail = infimum(compL, compR)
     dim(V_avail) == 0 && return nothing
     Vℓ, Vk = sketch_space(V_avail, alg)
-    dim(Vℓ) == 0 && return nothing
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return nothing
     Ω = randisometry(scalartype(left), codomain(AL) ← Vℓ)
     Q, _ = qr_compact!(project_complement!(Ω, AL))
     GL = leftenv(envs, i - 1, ψ) * TransferMatrix(left, H[i - 1], Q; alg.backend, allocator)
     Hac = MPO_AC_Hamiltonian(GL, H[i], rightenv(envs, i, ψ), alg.backend, allocator)
     Y = Hac * ψ.AR[i]
     B = project_complement_right!(_transpose_tail(Y), ARtt)
-    if dim(Vℓ) == dim(Vk)
-        _, Q_R = right_orth!(B; alg = alg.alg_orth)
-    else
-        _, Q_R = right_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
-    return Q_R
+    return _sketched_orth(B, Vℓ, Vk, alg, :right)
 end
 
 function _sketch_left_3s(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand, envs, allocator)
@@ -236,17 +244,12 @@ function _sketch_left_3s(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg
     V_avail = infimum(compL, Vpert)
     dim(V_avail) == 0 && return nothing
     Vℓ, Vk = sketch_space(V_avail, alg)
-    dim(Vℓ) == 0 && return nothing
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return nothing
     Ω = randisometry(T, Vpert ← Vℓ)
     mpo_ac = MPO_AC_Hamiltonian(leftenv(envs, i, ψ), H[i], combiner, alg.backend, allocator)
     Y = (mpo_ac * ψ.AL[i]) * Ω
     B = project_complement!(Y, AL)
-    if dim(Vℓ) == dim(Vk)
-        Q_L, _ = left_orth!(B; alg = alg.alg_orth)
-    else
-        Q_L, _ = left_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
-    return Q_L
+    return _sketched_orth(B, Vℓ, Vk, alg, :left)
 end
 
 function _sketch_right_3s(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, alg::SketchedExpand, envs, allocator)
@@ -259,19 +262,14 @@ function _sketch_right_3s(i::Int, ψ::InfiniteMPS, H::InfiniteMPOHamiltonian, al
     V_avail = infimum(compR, Vpert)
     dim(V_avail) == 0 && return nothing
     Vℓ, Vk = sketch_space(V_avail, alg)
-    dim(Vℓ) == 0 && return nothing
+    (dim(Vℓ) == 0 || dim(Vk) == 0) && return nothing
     Ω = adjoint(randisometry(T, Vpert ← Vℓ))
     combiner_t = _transpose_front(combiner)
     mpo_ac = MPO_AC_Hamiltonian(combiner_t, H[i], rightenv(envs, i, ψ), alg.backend, allocator)
     Y_full = _transpose_tail(mpo_ac * ψ.AR[i])
     Y = Ω * Y_full
     B = project_complement_right!(Y, ARtt)
-    if dim(Vℓ) == dim(Vk)
-        _, Q_R = right_orth!(B; alg = alg.alg_orth)
-    else
-        _, Q_R = right_orth!(B; trunc = truncspace(Vk), alg = alg.alg_orth)
-    end
-    return Q_R
+    return _sketched_orth(B, Vℓ, Vk, alg, :right)
 end
 
 function changebonds(

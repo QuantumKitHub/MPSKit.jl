@@ -109,8 +109,8 @@ function _two_pass_expand!(
     end
     if wrap_sweeps
         for i in 1:(L - 1)
-            isfullrank(ψ.AL[i]; side = :left) && break
-            _expand_left!(ψ, i, propose_left(i, envs, work), work, noisefactor)
+            isfullrank(ψ.AL[i]; side = :left) ||
+                _expand_left!(ψ, i, propose_left(i, envs, work), work, noisefactor)
             transfer_leftenv!(envs, ψ, H, ψ, i + 1; backend, allocator)
         end
     end
@@ -127,8 +127,8 @@ function _two_pass_expand!(
     end
     if wrap_sweeps
         for i in reverse(2:L)
-            isfullrank(ψ.AR[i]; side = :right) && break
-            _expand_right!(ψ, i, propose_right(i, envs, work), work, noisefactor)
+            isfullrank(ψ.AR[i]; side = :right) ||
+                _expand_right!(ψ, i, propose_right(i, envs, work), work, noisefactor)
             transfer_rightenv!(envs, ψ, H, ψ, i - 1; backend, allocator)
         end
     end

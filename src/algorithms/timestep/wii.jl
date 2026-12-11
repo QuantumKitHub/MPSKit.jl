@@ -42,20 +42,37 @@ function _make_time_mpo(W::JordanMPOTensor, δ, exp_alg)
     Vₗ = left_virtualspace(W)[1:(end - 1)]
     Vᵣ = right_virtualspace(W)[1:(end - 1)]
     P = physicalspace(W)
-    O = similar(W, storagetype(W), Vₗ ⊗ P ← P ⊗ Vᵣ)
+    O = similar(W, TensorKit.similarstoragetype(storagetype(W), typeof(δ)), Vₗ ⊗ P ← P ⊗ Vᵣ)
 
     # fill onsite first: treated exactly
     expD = exp!(scale(only(W.D), δ))
     O[1, 1, 1, 1] = insertrightunit(insertleftunit(expD, 1), 3)
 
-    # remaining entries:
+    # remaining entries: handle B, C, and A separately so D_w == 2 cuts still populate B and C
     D = W[1, 1, 1, end]
-    for j in 2:(size(W, 1) - 1), k in 2:(size(W, 4) - 1)
+    Dz = zero(D)
+    rows = 2:(size(W, 1) - 1)
+    cols = 2:(size(W, 4) - 1)
+
+    for j in rows
         B = W[j, 1, 1, end]
+        iszero(B) && continue
+        _, O[j, 1, 1, 1], _, _ = wii_solve_block!(W, zero(B), B, Dz, D, δ, exp_alg)
+    end
+    for k in cols
         C = W[1, 1, 1, k]
-        A = W[j, 1, 1, k]
-        O[j, 1, 1, k], O[j, 1, 1, 1], O[1, 1, 1, k], _ =
-            wii_solve_block!(W, A, B, C, D, δ, exp_alg)
+        iszero(C) && continue
+        _, _, O[1, 1, 1, k], _ = wii_solve_block!(W, zero(C), Dz, C, D, δ, exp_alg)
+    end
+    for j in rows
+        B = W[j, 1, 1, end]
+        b_nz = !iszero(B)
+        for k in cols
+            A = W[j, 1, 1, k]
+            C = W[1, 1, 1, k]
+            (iszero(A) && !(b_nz && !iszero(C))) && continue
+            O[j, 1, 1, k], _, _, _ = wii_solve_block!(W, A, B, C, D, δ, exp_alg)
+        end
     end
 
     return O
@@ -64,11 +81,29 @@ end
 function wii_solve_block!(
         W, A, B, C, D, δ::T, exp_alg
     ) where {T <: Number}
-    init = (zero(A), zero(B), zero(C), isometry(storagetype(D), space(D)))
+    x = (zero(A), zero(B), zero(C), isometry(storagetype(D), space(D)))
     op = WIIStep(A, B, C, D, δ)
-    (yᴬ, yᴮ, yᶜ, yᴰ), convhist = exponentiate(op, one(real(scalartype(W))), init, exp_alg)
-    convhist.converged == 0 && @warn "failed to exponentiate $(convhist.normres)"
-    return yᴬ, yᴮ, yᶜ, yᴰ
+    # Substepped Taylor series avoids KrylovKit/LinearAlgebra.exp returning NaN on
+    # nilpotent compressed WIIStep blocks with ~1e-38 subdiagonal roundoff.
+    RT = real(T)
+    tol = min(RT(exp_alg.tol), eps(RT))
+    n_sub = max(1, ceil(Int, 2 * abs(δ) * LinearAlgebra.norm(D)))
+    inv_sub = inv(RT(n_sub))
+    for _ in 1:n_sub
+        term = x
+        acc = x
+        x_norm = LinearAlgebra.norm(x)
+        for k in 1:64
+            c = inv_sub / k
+            term = map(u -> c * u, op(term))
+            t_norm = LinearAlgebra.norm(term)
+            iszero(t_norm) && break
+            acc = map(+, acc, term)
+            t_norm <= tol * max(x_norm, LinearAlgebra.norm(acc)) && break
+        end
+        x = acc
+    end
+    return x
 end
 
 # Replaces the `do`-block closure passed to `exponentiate`.
