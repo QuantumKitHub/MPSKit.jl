@@ -1,27 +1,28 @@
 """
     exact_diagonalization(
-            H::FiniteMPOHamiltonian;
-            sector = rightunit(H), num::Int = 1, which::Symbol = :SR,
-            alg = Defaults.alg_eigsolve(; dynamic_tols = false),
+            H::Union{FiniteMPOHamiltonian, FiniteMPO};
+            sector = rightunit(H), num::Int = 1, which::Symbol = H isa FiniteMPO ? :LM : :SR,
+            alg = Defaults.alg_eigsolve(; dynamic_tols = false, ishermitian = !(H isa FiniteMPO)),
             backend = Defaults.backend()
         ) -> vals, state_vecs, convhist
 
 Use [`KrylovKit.eigsolve`](@extref) to perform exact diagonalization on a
-`FiniteMPOHamiltonian` to find its eigenvectors as `FiniteMPS` of maximal rank, essentially
-equivalent to dense eigenvectors.
+`FiniteMPOHamiltonian` or `FiniteMPO` to find its eigenvectors as
+`FiniteMPS` of maximal rank, essentially equivalent to dense eigenvectors.
 
 # Arguments
 
-- `H::FiniteMPOHamiltonian`: the Hamiltonian to diagonalize.
+- `H::Union{FiniteMPOHamiltonian, FiniteMPO}`: the operator to diagonalize.
 
 # Keyword Arguments
 
 - `sector = rightunit(H)`: the total charge of the
   eigenvectors, which is chosen trivial by default.
 - `num::Int = 1`: the number of eigenvectors to find.
-- `which::Symbol = :SR`: the kind eigenvalues to find, see [`KrylovKit.eigsolve`](@extref).
-- `alg = Defaults.alg_eigsolve(; dynamic_tols = false)`: the diagonalization algorithm to use,
-  see [`KrylovKit.eigsolve`](@extref).
+- `which::Symbol`: the kind eigenvalues to find, see [`KrylovKit.eigsolve`](@extref). Defaults
+  to `:SR` for a `FiniteMPOHamiltonian` and to `:LM` for a `FiniteMPO`.
+- `alg`: the diagonalization algorithm to use, see [`KrylovKit.eigsolve`](@extref). Defaults
+  to `Lanczos` for a `FiniteMPOHamiltonian` and to `Arnoldi` for a `FiniteMPO`.
 - `backend = Defaults.backend()`: backend for tensor contractions and index manipulations.
 
 !!! note "Valid `sector` values"
@@ -34,13 +35,13 @@ equivalent to dense eigenvectors.
 
 """
 function exact_diagonalization(
-        H::FiniteMPOHamiltonian;
-        sector = rightunit(H), num::Int = 1, which::Symbol = :SR,
-        alg = Defaults.alg_eigsolve(; dynamic_tols = false),
+        H::Union{FiniteMPOHamiltonian, FiniteMPO};
+        sector = rightunit(H), num::Int = 1, which::Symbol = H isa FiniteMPO ? :LM : :SR,
+        alg = Defaults.alg_eigsolve(; dynamic_tols = false, ishermitian = !(H isa FiniteMPO)),
         backend::AbstractBackend = Defaults.backend()
     )
     L = length(H)
-    @assert L > 1 "FiniteMPOHamiltonian must have length > 1"
+    @assert L > 1 "the operator must have length > 1"
     middle_site = (L >> 1) + 1
 
     T = storagetype(eltype(H))
