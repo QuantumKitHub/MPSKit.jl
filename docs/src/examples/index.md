@@ -100,5 +100,16 @@ A technical, comparison-heavy example built around imaginary-time evolution of a
 ![](statmech/hard-hexagon/figure-1.png)
 
 Extracts the central charge of the hard hexagon lattice gas by finding the leading boundary MPS of its transfer matrix with VUMPS, using Fibonacci-anyon virtual spaces, then fitting the CFT-predicted scaling relation between entanglement entropy and correlation length as the bond dimension is increased.
-The only classical statistical-mechanics example in the gallery, and the only one demonstrating anyonic symmetries in MPSKit.
+The first classical statistical-mechanics example in the gallery, and an introduction to anyonic symmetries in MPSKit.
+**Complexity: advanced.**
+
+### [The Ising strange correlator](statmech/ising-strange-correlator/index.md)
+
+![](statmech/ising-strange-correlator/figure-2.png)
+
+Studies the critical Ising model obtained as a strange correlator of the Ising string net, with the full Ising fusion category as its symmetry.
+The fusion rules force a two-site unit cell, so the boundary MPS of the transfer matrix is a two-row `MultilineMPS`, and finite entanglement scaling gives the central charge.
+The transfer matrix is then closed into a ring and diagonalised one symmetry sector at a time, where the anyonic charges select twisted boundary conditions of the Ising CFT, and a translation operator labels the states with their conformal spins.
+A last section closes the ring around an anyon flux instead.
+Builds on the hard hexagon example, adding multiline boundary MPS and exact diagonalisation of transfer matrices.
 **Complexity: advanced.**
