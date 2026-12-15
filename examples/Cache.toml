@@ -3,6 +3,7 @@ haldane = "2e79dd49111097b0541bb6039e2c4e23f615b61d59611da6fd633df229a20b5f"
 
 [statmech]
 hard-hexagon = "68269e430555ac77e0ed1d1c3b44e553ffa3bfb6a37112eb8c2aff350cd81e1c"
+ising-strange-correlator = "4ef0dab06ce89ee5bcdf347f91c3c1aa273d6c0d4949552479a2bd0fd4498b0c"
 
 [dynamics]
 ising-dqpt = "cd6d0545172ada42735a7847d7da35be46bdf7a1b038366c7fa8046585269c92"
