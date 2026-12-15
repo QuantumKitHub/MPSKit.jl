@@ -180,11 +180,19 @@ function variance(ψ, H::LazySum, envs = environments(ψ, sum(H), ψ))
 end
 
 """
-    periodic_boundary_conditions(mpo::AbstractInfiniteMPO, L::Int)
+    periodic_boundary_conditions(mpo::InfiniteMPO, L::Int; inverse_braiding::Bool = false)
 
 Convert an infinite MPO into a finite MPO of length `L`, by mapping periodic boundary conditions onto an open system.
+
+The virtual line that closes the ring is routed back along the chain, and crosses every
+physical leg on the way.
+For symmetric braiding (bosons and fermions) it does not matter how it crosses.
+For anyonic symmetries it does: `inverse_braiding = false` crosses with the braiding, and
+`true` with its inverse.
 """
-function periodic_boundary_conditions(mpo::InfiniteMPO{O}, L = length(mpo)) where {O}
+function periodic_boundary_conditions(
+        mpo::InfiniteMPO{O}, L = length(mpo); inverse_braiding::Bool = false
+    ) where {O}
     mod(L, length(mpo)) == 0 ||
         throw(ArgumentError("length $L is not a multiple of the infinite unitcell"))
     # allocate output
@@ -205,8 +213,13 @@ function periodic_boundary_conditions(mpo::InfiniteMPO{O}, L = length(mpo)) wher
         )
         F_left = i == 1 ? cup : F_right
         F_right = i == L ? cup : isomorphism(ST, V_right ← V_wrap' * right_virtualspace(mpo, i))
-        @plansor output[i][-1 -2; -3 -4] = F_left[-1; 1 2] * τ[-3 1; 4 3] *
-            mpo[i][2 -2; 3 5] * conj(F_right[-4; 4 5])
+        if inverse_braiding
+            @plansor output[i][-1 -2; -3 -4] = F_left[-1; 1 2] * τ'[-3 1; 4 3] *
+                mpo[i][2 -2; 3 5] * conj(F_right[-4; 4 5])
+        else
+            @plansor output[i][-1 -2; -3 -4] = F_left[-1; 1 2] * τ[-3 1; 4 3] *
+                mpo[i][2 -2; 3 5] * conj(F_right[-4; 4 5])
+        end
     end
 
     return remove_orphans!(FiniteMPO(output))
