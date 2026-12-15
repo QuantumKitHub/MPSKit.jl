@@ -21,6 +21,13 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `exact_diagonalization` accepts a `FiniteMPO`. ([#570](https://github.com/QuantumKitHub/MPSKit.jl/pull/570))
+- `periodic_boundary_conditions(::InfiniteMPO, L; inverse_braiding = false)` chooses whether the
+  virtual line that closes the ring crosses the physical legs with the braiding or with its
+  inverse. This only matters for anyonic symmetries. ([#570](https://github.com/QuantumKitHub/MPSKit.jl/pull/570))
+- Ising strange correlator example: the boundary MPS of a transfer matrix with the Ising fusion
+  category as its symmetry, and its spectrum on a ring. ([#570](https://github.com/QuantumKitHub/MPSKit.jl/pull/570))
+
 ### Changed
 
 ### Deprecated
