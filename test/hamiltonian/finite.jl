@@ -221,3 +221,26 @@ end
         @test all(splat(≈), zip(parent(mpo), before))
     end
 end
+
+@testset "Inferrable constructors and mixed operator types" begin
+    V = ℂ^2
+    lattice = fill(V, 4)
+    X = randn(V ← V)
+    Y = randn(ComplexF64, V ← V)
+    XX = randn(V ⊗ V ← V ⊗ V)
+    # the output type follows from the input types, despite the inference barriers inside
+    H = @inferred FiniteMPOHamiltonian(lattice, (1, 2) => XX, 3 => Y, (2, 4) => FiniteMPO(XX))
+    @test scalartype(H) == ComplexF64
+    @inferred FiniteMPOHamiltonian(lattice, [(i, i + 1) => XX for i in 1:3])
+    @inferred InfiniteMPOHamiltonian(fill(V, 2), (1, 2) => XX, 1 => X)
+    # generators carry no element type, so only the abstract type can be inferred
+    @inferred FiniteMPOHamiltonian FiniteMPOHamiltonian(lattice, ((i, i + 1) => XX for i in 1:3))
+
+    # adjoint tensors are promoted alongside the others
+    H₁ = FiniteMPOHamiltonian(lattice, (1, 2) => XX', 3 => Y', (2, 3) => 3XX)
+    H₂ = FiniteMPOHamiltonian(lattice, (1, 2) => copy(XX'), 3 => copy(Y'), (2, 3) => 3XX)
+    @test convert(TensorMap, H₁) ≈ convert(TensorMap, H₂)
+
+    Vz = Vect[Z2Irrep](0 => 1, 1 => 1)
+    @test_throws ArgumentError FiniteMPOHamiltonian(lattice, 1 => X, 2 => randn(Vz ← Vz))
+end
