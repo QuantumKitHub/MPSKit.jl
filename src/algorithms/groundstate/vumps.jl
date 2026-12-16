@@ -44,15 +44,19 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
     "backend for tensor contractions and index manipulations"
     backend::B = Defaults.backend()
 
+    "number of slices along the virtual bond for memory-reduced local contractions (`1` disables slicing)"
+    slices::Int = 1
+
     function VUMPS(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
-            finalize::F, backend::B
+            finalize::F, backend::B, slices = 1
         ) where {F, B}
         check_miniter(maxiter, miniter)
         check_tol(tol)
+        check_slices(slices)
         return new{F, B}(
             tol, maxiter, miniter, verbosity, alg_gauge, alg_eigsolve, alg_environments,
-            finalize, backend
+            finalize, backend, slices
         )
     end
 end
@@ -87,7 +91,7 @@ function dominant_eigsolve(
     iter = 0
 
     mps = copy(mps)
-    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend)
+    ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, alg.slices)
     alg_environments = adapt_solver(alg.alg_environments; iter, g_global = ϵ)
     recalculate!(
         envs, mps, operator, mps, alg_environments;
@@ -134,7 +138,7 @@ function Base.iterate(it::IterativeSolver{<:VUMPS}, state::VUMPSState)
 
     # error criterion
     ϵ = @timeit timeroutput "calc_galerkin" calc_galerkin(
-        mps, state.operator, mps, envs; it.backend
+        mps, state.operator, mps, envs; it.backend, it.slices
     )
 
     # update state
@@ -165,7 +169,7 @@ function localupdate_step!(
         dst_ACs[site] = _localupdate_vumps_step!(
             site, mps, state.operator, state.envs, src_ACs[site], src_Cs[site];
             alg_orth, state.which, alg_eigsolve,
-            timeroutput = sub_timeroutput, it.backend, allocator,
+            timeroutput = sub_timeroutput, it.backend, allocator, it.slices,
         )
         merge_subtimer!(state.timeroutput, sub_timeroutput; tree_point)
     end
@@ -179,14 +183,15 @@ function _localupdate_vumps_step!(
         alg_eigsolve = Defaults.eigsolver, which,
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator(),
+        slices::Int = 1,
     )
     local AC, C
     @timeit timeroutput "AC_eigsolve" begin
-        Hac = AC_hamiltonian(site, mps, operator, mps, envs; backend, allocator)
+        Hac = AC_hamiltonian(site, mps, operator, mps, envs; slices, backend, allocator)
         _, AC = fixedpoint(Hac, AC₀, which, alg_eigsolve)
     end
     @timeit timeroutput "C_eigsolve" begin
-        Hc = C_hamiltonian(site, mps, operator, mps, envs; backend, allocator)
+        Hc = C_hamiltonian(site, mps, operator, mps, envs; slices, backend, allocator)
         _, C = fixedpoint(Hc, C₀, which, alg_eigsolve)
     end
     return regauge!(AC, C; alg = alg_orth)

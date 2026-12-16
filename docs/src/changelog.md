@@ -21,6 +21,12 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `C_hamiltonian`, `AC_hamiltonian`, `AC2_hamiltonian` (and their projections), as well as
+  `DMRG`, `DMRG2`, `IDMRG`, `IDMRG2`, and `VUMPS`, now accept a `slices::Int = 1` keyword
+  argument to evaluate local derivative contractions in slices along the virtual bond (and
+  channel-by-channel for sparse `MPOHamiltonian` continuing blocks), reducing peak memory
+  usage when `slices > 1`.
+
 ### Changed
 
 ### Deprecated
