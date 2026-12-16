@@ -200,3 +200,103 @@ end
         end
     end
 end
+
+@testset "Sliced derivatives" verbose = true begin
+    L = 6
+    @test_throws ArgumentError MPSKit.check_slices(0)
+    @test_throws ArgumentError MPSKit.check_slices(-2)
+
+    @testset "FiniteMPS ($name)" for (name, (H, Vbra, Vket)) in [
+            "three-site" => (three_site_ising(; L), ℂ^5, ℂ^5),
+            "FiniteMPO" => (FiniteMPO(three_site_ising(; L)), ℂ^5, ℂ^5),
+            "planar" => (force_planar(three_site_ising(; L)), ℙ^5, ℙ^5),
+            "real H, complex state" => (long_range_ising(Float64; g = 2.0, L), ℂ^5, ℂ^5),
+            "U1" => (
+                heisenberg_XXX(ComplexF64, U1Irrep; spin = 1 // 2, L),
+                U1Space(-1 => 2, -1 // 2 => 2, 0 => 3, 1 // 2 => 2, 1 => 2),
+                U1Space(-1 => 2, -1 // 2 => 2, 0 => 3, 1 // 2 => 2, 1 => 2),
+            ),
+            "SU2" => (
+                long_range_heisenberg(; L),
+                Rep[SU₂](0 => 2, 1 // 2 => 3, 1 => 2), Rep[SU₂](0 => 2, 1 // 2 => 3, 1 => 2),
+            ),
+            "fermionic" => (
+                kitaev_model(ComplexF64, Trivial; L),
+                Vect[FermionParity](0 => 3, 1 => 3), Vect[FermionParity](0 => 3, 1 => 3),
+            ),
+            "different bra/ket (SU2)" => (
+                long_range_heisenberg(; L),
+                Rep[SU₂](0 => 2, 1 // 2 => 2), Rep[SU₂](0 => 3, 1 // 2 => 3),
+            ),
+            "different bra/ket (FiniteMPO)" => (FiniteMPO(three_site_ising(; L)), ℂ^4, ℂ^6),
+            "LazySum" => (
+                LazySum([transverse_field_ising(; g = 2.0, L), MultipliedOperator(long_range_ising(Float64; g = 1.0, L), 1.3)]),
+                ℂ^5, ℂ^5,
+            ),
+        ]
+        P = physicalspace(H isa LazySum ? first(H) : H, 1)
+        bra = FiniteMPS(randn, ComplexF64, L, P, Vbra)
+        ket = Vbra == Vket ? bra : FiniteMPS(randn, ComplexF64, L, P, Vket)
+        envs_ref = environments(bra, H, ket)
+        envs_sliced = environments(bra, H, ket)
+
+        for slices in (2, 4, 16)
+            for site in (1, 3, L)
+                AC = ket.AC[site]
+                y_ref = AC_hamiltonian(site, bra, H, ket, envs_ref)(AC)
+                y_s = AC_hamiltonian(site, bra, H, ket, envs_sliced; slices)(AC)
+                @test y_s ≈ y_ref
+            end
+            for site in (1, 3, L - 1)
+                AC2 = two_site_window(ket, site)
+                y_ref = AC2_hamiltonian(site, bra, H, ket, envs_ref)(AC2)
+                y_s = AC2_hamiltonian(site, bra, H, ket, envs_sliced; slices)(AC2)
+                @test y_s ≈ y_ref
+
+                C = ket.C[site]
+                yc_ref = C_hamiltonian(site, bra, H, ket, envs_ref)(C)
+                yc_s = C_hamiltonian(site, bra, H, ket, envs_sliced; slices)(C)
+                @test yc_s ≈ yc_ref
+            end
+        end
+
+        # slicing skips caching prepared halves in FiniteEnvironments
+        if envs_sliced isa MPSKit.FiniteEnvironments && !isnothing(envs_sliced.halves)
+            @test all(isnothing, envs_sliced.halves.AC.left)
+            @test all(isnothing, envs_sliced.halves.AC.right)
+            @test all(isnothing, envs_sliced.halves.AC2.left)
+            @test all(isnothing, envs_sliced.halves.AC2.right)
+        end
+    end
+
+    @testset "InfiniteMPS ($name)" for (name, (H, V)) in [
+            "InfiniteMPOHamiltonian" => (long_range_ising_infinite(Float64; g = 2.0, L = 3), ℂ^6),
+            "InfiniteMPO" => (repeat(classical_ising(), 3), ℂ^6),
+        ]
+        P = physicalspace(H, 1)
+        ψ = InfiniteMPS(randn, ComplexF64, fill(P, 3), fill(V, 3))
+        envs = environments(ψ, H, ψ)
+        for slices in (2, 4, 16)
+            for site in 1:3
+                AC = ψ.AC[site]
+                @test AC_hamiltonian(site, ψ, H, ψ, envs; slices)(AC) ≈
+                    AC_hamiltonian(site, ψ, H, ψ, envs)(AC)
+                C = ψ.C[site]
+                @test C_hamiltonian(site, ψ, H, ψ, envs; slices)(C) ≈
+                    C_hamiltonian(site, ψ, H, ψ, envs)(C)
+                AC2 = two_site_window(ψ, site)
+                @test AC2_hamiltonian(site, ψ, H, ψ, envs; slices)(AC2) ≈
+                    AC2_hamiltonian(site, ψ, H, ψ, envs)(AC2)
+            end
+        end
+    end
+
+    @testset "Invalid slices" begin
+        H = transverse_field_ising(; g = 2.0, L = 4)
+        ψ = FiniteMPS(randn, ComplexF64, 4, ℂ^2, ℂ^3)
+        envs = environments(ψ, H, ψ)
+        @test_throws ArgumentError C_hamiltonian(1, ψ, H, ψ, envs; slices = 0)
+        @test_throws ArgumentError AC_hamiltonian(1, ψ, H, ψ, envs; slices = 0)
+        @test_throws ArgumentError AC2_hamiltonian(1, ψ, H, ψ, envs; slices = 0)
+    end
+end

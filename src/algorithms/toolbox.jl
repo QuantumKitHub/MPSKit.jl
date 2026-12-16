@@ -64,13 +64,13 @@ Concretely, this is the overlap of the current state with the single-site deriva
   effective Hamiltonian at `pos` built afterwards reuses the halves that are still current.
 """
 function calc_galerkin(
-        pos::Int, below, operator, above, envs; prepare::Bool = false,
+        pos::Int, below, operator, above, envs; prepare::Bool = false, slices::Int = 1,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
-    AC´ = if prepare && has_halves(envs)
+    AC´ = if prepare && slices == 1 && has_halves(envs)
         AC_hamiltonian(pos, below, operator, above, envs; backend, allocator) * above.AC[pos]
     else
-        AC_projection(pos, below, operator, above, envs; backend, allocator)
+        AC_projection(pos, below, operator, above, envs; slices, backend, allocator)
     end
     normalize!(AC´)
     return norm(project_complement!(AC´, below.AL[pos]))

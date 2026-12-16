@@ -599,3 +599,82 @@ end
         @test ψ isa InfiniteMPS
     end
 end
+
+@testset "Sliced groundstate and boundary algorithms" verbose = true begin
+    tol = 1.0e-7
+    D = 6
+
+    @test_throws ArgumentError DMRG(; slices = 0)
+    @test_throws ArgumentError DMRG2(; trunc = truncrank(D), slices = 0)
+    @test_throws ArgumentError VUMPS(; slices = 0)
+    @test_throws ArgumentError IDMRG(; slices = 0)
+    @test_throws ArgumentError IDMRG2(; trunc = truncrank(D), slices = 0)
+
+    @testset "FiniteMPS DMRG / DMRG2 ($name)" for (name, H, V) in [
+            ("three-site", three_site_ising(; g = 2.0, L = 6), ℂ^D),
+            ("FiniteMPO", FiniteMPO(three_site_ising(; g = 2.0, L = 6)), ℂ^D),
+            ("SU2", long_range_heisenberg(; L = 6), Rep[SU₂](0 => 2, 1 // 2 => 2, 1 => 1)),
+        ]
+        Random.seed!(1234)
+        P = physicalspace(H, 1)
+        ψ₀ = FiniteMPS(randn, ComplexF64, 6, P, V)
+        trunc = truncrank(8)
+
+        ψ1, envs1, _ = find_groundstate(ψ₀, H, DMRG(; tol, maxiter = 10, verbosity = 0))
+        ψs, envss, _ = find_groundstate(ψ₀, H, DMRG(; tol, maxiter = 10, verbosity = 0, slices = 3))
+        @test expectation_value(ψs, H, envss) ≈ expectation_value(ψ1, H, envs1) atol = 1.0e-6
+
+        ψ2_1, envs2_1, _ = find_groundstate(ψ₀, H, DMRG2(; tol, maxiter = 10, verbosity = 0, trunc))
+        ψ2_s, envs2_s, _ = find_groundstate(
+            ψ₀, H, DMRG2(; tol, maxiter = 10, verbosity = 0, trunc, slices = 3)
+        )
+        @test expectation_value(ψ2_s, H, envs2_s) ≈ expectation_value(ψ2_1, H, envs2_1) atol = 1.0e-6
+    end
+
+    @testset "InfiniteMPS VUMPS / IDMRG / IDMRG2" begin
+        H = force_planar(long_range_ising_infinite(Float64; g = 4.0, L = 3))
+        Random.seed!(1234)
+        ψ₀ = InfiniteMPS(fill(ℙ^2, 3), fill(ℙ^D, 3))
+        trunc = trunctol(; atol = 1.0e-8)
+
+        ψ_ref, envs_ref, _ = find_groundstate(ψ₀, H, VUMPS(; tol, maxiter = 15, verbosity = 0))
+        E_ref = expectation_value(ψ_ref, H, envs_ref)
+
+        for (schedname, scheduler) in SCHEDULERS
+            ψ_v, envs_v, _ = with_scheduler(scheduler) do
+                return find_groundstate(ψ₀, H, VUMPS(; tol, maxiter = 15, verbosity = 0, slices = 3))
+            end
+            @test expectation_value(ψ_v, H, envs_v) ≈ E_ref atol = 1.0e-5
+        end
+
+        ψ_i1, envs_i1, _ = find_groundstate(ψ₀, H, IDMRG(; tol, maxiter = 15, verbosity = 0, slices = 3))
+        @test expectation_value(ψ_i1, H, envs_i1) ≈ E_ref atol = 1.0e-5
+
+        ψ_i2_s, envs_i2_s, _ = find_groundstate(
+            ψ₀, H, IDMRG2(; tol, maxiter = 30, verbosity = 0, trunc, slices = 3)
+        )
+        @test expectation_value(ψ_i2_s, H, envs_i2_s) ≈ E_ref atol = 1.0e-5
+    end
+
+    @testset "InfiniteMPO leading_boundary VUMPS / IDMRG2" begin
+        mpo = force_planar(classical_ising())
+        Random.seed!(1234)
+        ψ₀ = InfiniteMPS([ℙ^2], [ℙ^D])
+        ψ_ref, envs_ref, _ = leading_boundary(ψ₀, mpo, VUMPS(; tol = 1.0e-6, maxiter = 15, verbosity = 0))
+        ψ_s, envs_s, _ = leading_boundary(
+            ψ₀, mpo, VUMPS(; tol = 1.0e-6, maxiter = 15, verbosity = 0, slices = 3)
+        )
+        @test expectation_value(ψ_s, mpo, envs_s) ≈ expectation_value(ψ_ref, mpo, envs_ref) atol = 1.0e-5
+
+        mpo2 = repeat(mpo, 2)
+        ψ2 = repeat(ψ₀, 2)
+        ψ2_ref, envs2_ref, _ = leading_boundary(
+            ψ2, mpo2, IDMRG2(; tol = 1.0e-6, maxiter = 15, verbosity = 0, trunc = truncrank(8))
+        )
+        ψ2_s, envs2_s, _ = leading_boundary(
+            ψ2, mpo2, IDMRG2(; tol = 1.0e-6, maxiter = 15, verbosity = 0, trunc = truncrank(8), slices = 3)
+        )
+        @test expectation_value(ψ2_s, mpo2, envs2_s) ≈
+            expectation_value(ψ2_ref, mpo2, envs2_ref) atol = 1.0e-4
+    end
+end

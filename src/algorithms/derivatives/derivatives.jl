@@ -192,26 +192,26 @@ for kind in (:C, :AC, :AC2)
 end
 
 function C_projection(
-        site, below, operator, above, envs;
+        site, below, operator, above, envs; slices::Int = 1,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     C = above isa Multiline ? above.C[:, site] : above.C[site]
-    H = C_hamiltonian(site, below, operator, above, envs; prepare = false, backend, allocator)
+    H = C_hamiltonian(site, below, operator, above, envs; prepare = false, slices, backend, allocator)
     return H * C
 end
 function AC_projection(
-        site, below, operator, above, envs;
+        site, below, operator, above, envs; slices::Int = 1,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     AC = above isa Multiline ? above.AC[:, site] : above.AC[site]
-    H = AC_hamiltonian(site, below, operator, above, envs; prepare = false, backend, allocator)
+    H = AC_hamiltonian(site, below, operator, above, envs; prepare = false, slices, backend, allocator)
     return H * AC
 end
 function AC2_projection(
-        site::Int, below, operator, above, envs;
+        site::Int, below, operator, above, envs; slices::Int = 1,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator(), kwargs...
     )
-    H = AC2_hamiltonian(site, below, operator, above, envs; prepare = false, backend, allocator)
+    H = AC2_hamiltonian(site, below, operator, above, envs; prepare = false, slices, backend, allocator)
     return H * AC2(above, site; kwargs...)
 end
 

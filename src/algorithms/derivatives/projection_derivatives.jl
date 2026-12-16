@@ -31,9 +31,10 @@ Projection_AC2_Hamiltonian(
 # ------------
 function AC_hamiltonian(
         site::Int, below, operator::ProjectionOperator, above, envs;
-        prepare::Bool = true,
+        slices::Int = 1, prepare::Bool = (slices == 1),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
+    check_slices(slices)
     GL = leftenv(envs, site, below)
     GR = rightenv(envs, site, below)
     H_AC = Projection_AC_Hamiltonian(GL, operator.ket.AC[site], GR, backend, allocator)
@@ -41,9 +42,10 @@ function AC_hamiltonian(
 end
 function AC2_hamiltonian(
         site::Int, below, operator::ProjectionOperator, above, envs;
-        prepare::Bool = true,
+        slices::Int = 1, prepare::Bool = (slices == 1),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
+    check_slices(slices)
     GL = leftenv(envs, site, below)
     GR = rightenv(envs, site + 1, below)
     H_AC2 = Projection_AC2_Hamiltonian(

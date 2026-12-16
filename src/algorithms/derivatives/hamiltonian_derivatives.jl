@@ -51,20 +51,23 @@ end
 
 function AC_hamiltonian(
         site::Int, below::_HAM_MPS_TYPES, operator::MPOHamiltonian, above::_HAM_MPS_TYPES, envs;
-        prepare::Bool = true,
+        slices::Int = 1, prepare::Bool = (slices == 1),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
+    check_slices(slices)
     prepare && has_halves(envs) &&
         return hamiltonian_from_halves(Val(1), site, below, envs, backend, allocator)
     GL = leftenv(envs, site, below; backend, allocator)
     GR = rightenv(envs, site, below; backend, allocator)
     W = operator[site]
-    H_AC = JordanMPO_AC_Hamiltonian(GL, W, GR; samestate = below === above, fold = prepare, backend, allocator)
+    H_AC = JordanMPO_AC_Hamiltonian(
+        GL, W, GR; samestate = below === above, fold = prepare, backend, allocator, slices
+    )
     return prepare ? prepare_operator!!(H_AC) : H_AC
 end
 
 """
-    JordanMPO_AC_Hamiltonian(GL, W, GR; samestate = true, fold = true, backend, allocator)
+    JordanMPO_AC_Hamiltonian(GL, W, GR; samestate = true, fold = true, backend, allocator, slices = 1)
 
 Construct the single-site derivative from its environments. If `samestate`, the bra and ket
 are the same state, whose not-started left and finished right environments are identities.
@@ -73,10 +76,10 @@ that is applied repeatedly.
 """
 function JordanMPO_AC_Hamiltonian(
         GL::MPSTensor, W::JordanMPOTensor, GR::MPSTensor; samestate::Bool = true, fold::Bool = true,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
+        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator(), slices::Int = 1
     )
     WA = W.A
-    A = MPO_AC_Hamiltonian(GL[2:(end - 1)], WA, GR[2:(end - 1)], backend, allocator)
+    A = MPO_AC_Hamiltonian(GL[2:(end - 1)], WA, GR[2:(end - 1)], backend, allocator, slices)
     L = jordan_hamiltonian_left(Val(1), GL, W, samestate, fold, backend, allocator)
     R = jordan_hamiltonian_right(Val(1), GR, W, samestate, fold, backend, allocator)
     # specialization for nearest neighbours
@@ -145,15 +148,18 @@ end
 
 function AC2_hamiltonian(
         site::Int, below::_HAM_MPS_TYPES, operator::MPOHamiltonian, above::_HAM_MPS_TYPES, envs;
-        prepare::Bool = true,
+        slices::Int = 1, prepare::Bool = (slices == 1),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
+    check_slices(slices)
     prepare && has_halves(envs) &&
         return hamiltonian_from_halves(Val(2), site, below, envs, backend, allocator)
     GL = leftenv(envs, site, below; backend, allocator)
     GR = rightenv(envs, site + 1, below; backend, allocator)
     W1, W2 = operator[site], operator[site + 1]
-    H_AC2 = JordanMPO_AC2_Hamiltonian(GL, W1, W2, GR; samestate = below === above, fold = prepare, backend, allocator)
+    H_AC2 = JordanMPO_AC2_Hamiltonian(
+        GL, W1, W2, GR; samestate = below === above, fold = prepare, backend, allocator, slices
+    )
     return prepare ? prepare_operator!!(H_AC2) : H_AC2
 end
 
@@ -212,14 +218,14 @@ end
 
 function JordanMPO_AC2_Hamiltonian(
         GL::MPSTensor, W1::JordanMPOTensor, W2::JordanMPOTensor, GR::MPSTensor; samestate::Bool = true, fold::Bool = true,
-        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
+        backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator(), slices::Int = 1
     )
     pair = JordanPairData(W1, W2, storagetype(GL))
     # continuing - continuing, restricted to the channels that can actually contribute
     rows, mids, cols = pair.channels
     GL2, GR2 = GL[2:(end - 1)], GR[2:(end - 1)]
-    O4 = typeof(MPO_AC2_Hamiltonian(GL2, pair.A1, pair.A2, GR2, backend, allocator))
-    AA = isempty(mids) ? missing : MPO_AC2_Hamiltonian(GL2[rows], pair.A1, pair.A2, GR2[cols], backend, allocator)
+    O4 = typeof(MPO_AC2_Hamiltonian(GL2, pair.A1, pair.A2, GR2, backend, allocator, slices))
+    AA = isempty(mids) ? missing : MPO_AC2_Hamiltonian(GL2[rows], pair.A1, pair.A2, GR2[cols], backend, allocator, slices)
     L = jordan_hamiltonian_left(Val(2), GL, pair, samestate, fold, backend, allocator)
     R = jordan_hamiltonian_right(Val(2), GR, pair, samestate, fold, backend, allocator)
     return assemble_operator_halves(L, R, AA, O4, backend, allocator)

@@ -31,6 +31,11 @@ function check_tol(tol)
         throw(ArgumentError("`tol = $tol` should be finite and non-negative"))
     return nothing
 end
+function check_slices(slices::Int)
+    slices >= 1 ||
+        throw(ArgumentError("`slices = $slices` should be a positive integer"))
+    return nothing
+end
 
 # iteration logs are named after their algorithm unless the algorithm specifies otherwise
 IterativeLoggers.IterLog(alg::Algorithm) = IterLog(string(nameof(typeof(alg))))

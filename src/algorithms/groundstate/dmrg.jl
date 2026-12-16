@@ -89,14 +89,18 @@ struct DMRG{A, F, E, G, B} <: Algorithm
     "backend for tensor contractions and index manipulations"
     backend::B
 
+    "number of slices along the virtual bond for memory-reduced local contractions (`1` disables slicing)"
+    slices::Int
+
     function DMRG(
             tol, maxiter, miniter, verbosity, alg_eigsolve::A, finalize::F, alg_expand::E,
-            alg_gauge::G, backend::B
+            alg_gauge::G, backend::B, slices = 1
         ) where {A, F, E, G, B}
         check_miniter(maxiter, miniter)
         check_tol(tol)
+        check_slices(slices)
         return new{A, F, E, G, B}(
-            tol, maxiter, miniter, verbosity, alg_eigsolve, finalize, alg_expand, alg_gauge, backend
+            tol, maxiter, miniter, verbosity, alg_eigsolve, finalize, alg_expand, alg_gauge, backend, slices
         )
     end
 end
@@ -105,7 +109,7 @@ function DMRG(;
         verbosity = Defaults.verbosity, finalize = Defaults._finalize,
         alg_expand = nothing, alg_gauge = nothing, trunc = nothing,
         alg_svd = Defaults.alg_svd(), alg_orth = Defaults.alg_orth(),
-        backend = Defaults.backend()
+        backend = Defaults.backend(), slices = 1
     )
     # single-site DMRG defaults to the per-bond adaptive controller (`AdaptiveKrylov`); pass
     # `alg_eigsolve = (; adaptive = false, ...)` to opt out (the splat overrides the default).
@@ -130,7 +134,7 @@ function DMRG(;
         @warn "DMRG with a bond-expanding `alg_expand` and/or `alg_gauge` but no truncation (`trunc = notrunc()`): the bond dimension will grow unboundedly each sweep."
     end
     return DMRG(
-        tol, maxiter, miniter, verbosity, alg_eigsolve′, finalize, alg_expand, alg_gauge, backend
+        tol, maxiter, miniter, verbosity, alg_eigsolve′, finalize, alg_expand, alg_gauge, backend, slices
     )
 end
 
@@ -142,14 +146,14 @@ function local_update!(
     )
     # 1. expand
     ϵ_local = @timeit timeroutput "expand" galerkin_expand!(
-        site, direction, ψ, O, alg.alg_expand, envs; alg.backend, allocator
+        site, direction, ψ, O, alg.alg_expand, envs; alg.backend, allocator, alg.slices
     )
 
     # 2. local update
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; decay_rate, g_local = ϵ_local, g_global = ϵ_global, eps_trunc = ϵ_trunc)
     ac_old = ψ.AC[site]
     λ, AC′, info = @timeit timeroutput "AC_eigsolve" begin
-        H_effective = AC_hamiltonian(site, ψ, O, ψ, envs; alg.backend, allocator)
+        H_effective = AC_hamiltonian(site, ψ, O, ψ, envs; alg.backend, allocator, alg.slices)
         fixedpoint(H_effective, ac_old, :SR, alg_eigsolve)
     end
 
@@ -175,18 +179,18 @@ end
 Return the Galerkin error at `site`, then expand the bond of `site` in `direction` with
 `alg_expand` (if any).
 """
-function galerkin_expand!(site, direction, ψ, O, alg_expand, envs; backend, allocator)
+function galerkin_expand!(site, direction, ψ, O, alg_expand, envs; backend, allocator, slices::Int = 1)
     # an expansion leaves the halves at `site` stale, so preparing them only pays off without one
-    prepare = isnothing(alg_expand)
-    ϵ = calc_galerkin(site, ψ, O, ψ, envs; prepare, backend, allocator)
+    prepare = isnothing(alg_expand) && slices == 1
+    ϵ = calc_galerkin(site, ψ, O, ψ, envs; prepare, slices, backend, allocator)
     isnothing(alg_expand) || changebond!(site, direction, ψ, O, alg_expand, envs; allocator)
     return ϵ
 end
 # the single-site derivative is the two-site projection that the expansion forms anyway,
 # contracted with the isometry on the other site of the bond
-function galerkin_expand!(site, direction, ψ, O, alg_expand::OptimalExpand, envs; backend, allocator)
+function galerkin_expand!(site, direction, ψ, O, alg_expand::OptimalExpand, envs; backend, allocator, slices::Int = 1)
     bond = direction === Val(:right) ? site : site - 1
-    AC2 = AC2_projection(bond, ψ, O, ψ, envs; alg_expand.backend, allocator)
+    AC2 = AC2_projection(bond, ψ, O, ψ, envs; alg_expand.backend, allocator, slices)
     AC´ = direction === Val(:right) ? AC2 * adjoint(_transpose_tail(ψ.AR[site + 1])) :
         _transpose_front(adjoint(ψ.AL[site - 1]) * AC2)
     ϵ = norm(project_complement!(normalize!(AC´), ψ.AL[site]))
@@ -232,13 +236,18 @@ struct DMRG2{A, G, F, B} <: Algorithm
     "backend for tensor contractions and index manipulations"
     backend::B
 
+    "number of slices along the virtual bond for memory-reduced local contractions (`1` disables slicing)"
+    slices::Int
+
     function DMRG2(
-            tol, maxiter, miniter, verbosity, alg_eigsolve::A, alg_gauge::G, finalize::F, backend::B
+            tol, maxiter, miniter, verbosity, alg_eigsolve::A, alg_gauge::G, finalize::F, backend::B,
+            slices = 1
         ) where {A, G, F, B}
         check_miniter(maxiter, miniter)
         check_tol(tol)
+        check_slices(slices)
         return new{A, G, F, B}(
-            tol, maxiter, miniter, verbosity, alg_eigsolve, alg_gauge, finalize, backend
+            tol, maxiter, miniter, verbosity, alg_eigsolve, alg_gauge, finalize, backend, slices
         )
     end
 end
@@ -248,7 +257,7 @@ function DMRG2(;
         verbosity = Defaults.verbosity,
         alg_eigsolve = (;), alg_svd = Defaults.alg_svd(), trunc,
         finalize = Defaults._finalize,
-        backend = Defaults.backend()
+        backend = Defaults.backend(), slices = 1
     )
     # two-site DMRG defaults to the per-bond adaptive controller (`AdaptiveKrylov`); pass
     # `alg_eigsolve = (; adaptive = false, ...)` to opt out (the splat overrides the default).
@@ -256,7 +265,7 @@ function DMRG2(;
         Defaults.alg_eigsolve(; adaptive = true, alg_eigsolve...) : alg_eigsolve
     # two-site DMRG always truncates the enlarged bond back down, so the gauge is a truncated SVD
     alg_gauge = MatrixAlgebraKit.TruncatedAlgorithm(alg_svd, trunc)
-    return DMRG2(tol, maxiter, miniter, verbosity, alg_eigsolve′, alg_gauge, finalize, backend)
+    return DMRG2(tol, maxiter, miniter, verbosity, alg_eigsolve′, alg_gauge, finalize, backend, slices)
 end
 
 function local_update!(
@@ -265,7 +274,9 @@ function local_update!(
         ϵ_global, ϵ_trunc, decay_rate,
         iter, timeroutput, allocator
     )
-    Heff = @timeit timeroutput "AC2_hamiltonian" AC2_hamiltonian(pos, ψ, O, ψ, envs; alg.backend, allocator)
+    Heff = @timeit timeroutput "AC2_hamiltonian" AC2_hamiltonian(
+        pos, ψ, O, ψ, envs; alg.backend, allocator, alg.slices
+    )
 
     kind = direction === Val(:right) ? :ACAR : :ALAC
     ac2 = AC2(ψ, pos; kind)
