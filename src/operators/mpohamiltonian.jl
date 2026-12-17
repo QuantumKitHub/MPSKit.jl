@@ -845,6 +845,38 @@ Base.repeat(H::MPOHamiltonian, i::Int) = MPOHamiltonian(repeat(parent(H), i))
 
 Base.copy(H::MPOHamiltonian) = MPOHamiltonian(map(copy, parent(H)))
 
+function remove_orphans!(H::FiniteMPOHamiltonian; tol = eps(real(scalartype(H)))^(3 / 4))
+    return _remove_orphans!(H, tol)
+end
+
+# identities live in W.scalars: never dropped
+function BlockTensorKit.droptol!(W::JordanMPOTensor, tol = eps(real(scalartype(W)))^(3 / 4))
+    droptol!(W.tensors, tol)
+    return W
+end
+
+# levels used along `dim`
+function _usedlevels(W::JordanMPOTensor, dim::Int)
+    used = falses(size(W, dim))
+    used[1] = used[end] = true # always keep the identity channels
+    for I in nonzero_keys(W)
+        used[I[dim]] = true
+    end
+    return findall(used)
+end
+
+# `W` restricted to the virtual levels `rows` and `cols`, keeping the identities as scalars
+function _slice(W::JordanMPOTensor, rows::AbstractVector{Int}, cols::AbstractVector{Int})
+    scalars = Dict{CartesianIndex{4}, scalartype(W)}()
+    for (K, c) in W.scalars
+        i = findfirst(==(K[1]), rows)
+        j = findfirst(==(K[4]), cols)
+        (isnothing(i) || isnothing(j)) && continue
+        scalars[CartesianIndex(i, 1, 1, j)] = c
+    end
+    return JordanMPOTensor(W.tensors[rows, :, :, cols], scalars)
+end
+
 function Base.getproperty(H::MPOHamiltonian, sym::Symbol)
     if sym === :A
         return map(h -> h.A, parent(H))

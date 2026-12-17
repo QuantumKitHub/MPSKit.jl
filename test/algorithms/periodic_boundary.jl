@@ -40,4 +40,10 @@ using TensorKit: ℙ
         H_periodic2 = FiniteMPOHamiltonian(physicalspace(H_periodic), terms)
         @test H_periodic ≈ H_periodic2
     end
+
+    # unused levels are removed: identity levels, one nearest-neighbour and one wrap channel
+    for N in 2:6
+        H_periodic = periodic_boundary_conditions(transverse_field_ising(), N)
+        @test all(i -> dim(left_virtualspace(H_periodic, i)) == 4, 2:N)
+    end
 end
