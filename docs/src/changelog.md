@@ -29,6 +29,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Fixed
 
+- `remove_orphans!` now also removes the unused virtual levels of a `FiniteMPOHamiltonian`, where it
+  previously did nothing. As a result, `periodic_boundary_conditions(::InfiniteMPOHamiltonian)` has
+  a smaller bond dimension. ([#572](https://github.com/QuantumKitHub/MPSKit.jl/pull/572))
+
 ### Performance
 
 ## [0.14.2](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.1...v0.14.2) - 2026-12-08
