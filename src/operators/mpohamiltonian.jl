@@ -846,26 +846,17 @@ Base.repeat(H::MPOHamiltonian, i::Int) = MPOHamiltonian(repeat(parent(H), i))
 Base.copy(H::MPOHamiltonian) = MPOHamiltonian(map(copy, parent(H)))
 
 function remove_orphans!(H::FiniteMPOHamiltonian; tol = eps(real(scalartype(H)))^(3 / 4))
-    foreach(W -> droptol!(W.tensors, tol), parent(H)) # identities live in W.scalars: never dropped
+    return _remove_orphans!(H, tol)
+end
 
-    # forward sweep: column j of site i unused -> drop level j between sites i and i + 1
-    for i in 1:(length(H) - 1)
-        keep = _jordan_usedlevels(H[i], 4)
-        H[i] = _jordan_slice(H[i], 1:size(H[i], 1), keep)
-        H[i + 1] = _jordan_slice(H[i + 1], keep, 1:size(H[i + 1], 4))
-    end
-
-    # backward sweep: row j of site i unused -> drop level j between sites i - 1 and i
-    for i in length(H):-1:2
-        keep = _jordan_usedlevels(H[i], 1)
-        H[i] = _jordan_slice(H[i], keep, 1:size(H[i], 4))
-        H[i - 1] = _jordan_slice(H[i - 1], 1:size(H[i - 1], 1), keep)
-    end
-    return H
+# identities live in W.scalars: never dropped
+function BlockTensorKit.droptol!(W::JordanMPOTensor, tol = eps(real(scalartype(W)))^(3 / 4))
+    droptol!(W.tensors, tol)
+    return W
 end
 
 # levels used along `dim`
-function _jordan_usedlevels(W::JordanMPOTensor, dim::Int)
+function _usedlevels(W::JordanMPOTensor, dim::Int)
     used = falses(size(W, dim))
     used[1] = used[end] = true # always keep the identity channels
     for I in nonzero_keys(W)
@@ -875,7 +866,7 @@ function _jordan_usedlevels(W::JordanMPOTensor, dim::Int)
 end
 
 # `W` restricted to the virtual levels `rows` and `cols`, keeping the identities as scalars
-function _jordan_slice(W::JordanMPOTensor, rows::AbstractVector{Int}, cols::AbstractVector{Int})
+function _slice(W::JordanMPOTensor, rows::AbstractVector{Int}, cols::AbstractVector{Int})
     scalars = Dict{CartesianIndex{4}, scalartype(W)}()
     for (K, c) in W.scalars
         i = findfirst(==(K[1]), rows)
