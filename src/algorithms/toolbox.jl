@@ -247,13 +247,17 @@ function _pbc_block(F_left, h, F_right; inverse_braiding::Bool = false)
 end
 
 """
-    periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L::Int)
+    periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L::Int; inverse_braiding::Bool = false)
 
 Convert an infinite MPO Hamiltonian into a finite one of length `L` with periodic boundary
 conditions. For anyonic symmetries, a term that crosses the boundary acts as if its sites at
-the right end of the chain were braided to the left end, passing under all other sites.
+the right end of the chain were braided to the left end, passing under all other sites, or
+over them with `inverse_braiding = true`. For symmetric braiding (bosons and fermions) both
+give the same periodic chain.
 """
-function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
+function periodic_boundary_conditions(
+        H::InfiniteMPOHamiltonian, L = length(H); inverse_braiding::Bool = false
+    )
     mod(L, length(H)) == 0 ||
         throw(ArgumentError("length $L is not a multiple of the infinite unitcell"))
     # @assert size(H[1], 1) > 2 "Not implemented"
@@ -318,10 +322,13 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
                 F_right = fusers[site + 1][k, i, l]
                 j′ = indmap[j, i, l]
                 k′ = indmap[k, i, l]
-                # j == k == 1 is idle, which "below" already sets (with the braiding, not its inverse)
+                # j == k == 1 is idle, which "below" already sets (crossed like all other sites)
                 ((j == k == 1) || (j′ == size(output[site], 1) && k′ == size(output[site], 4))) && continue
-                # i < chi: this term crosses the boundary, the wrap line passes over its legs
-                output[site][j′, 1, 1, k′] = _pbc_block(F_left, h, F_right; inverse_braiding = i < chi)
+                # i < chi: this term crosses the boundary, the wrap line crosses its legs the
+                # other way than those of all other sites
+                output[site][j′, 1, 1, k′] = _pbc_block(
+                    F_left, h, F_right; inverse_braiding = inverse_braiding ⊻ (i < chi)
+                )
             end
 
             # apply [j, k] below
@@ -332,12 +339,12 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
                 j′ = indmap[i, l, j]
                 k′ = indmap[i, l, k]
                 ((j′ == 1 && k′ == 1) || (j′ == size(output[site], 1) && k′ == size(output[site], 4))) && continue
-                output[site][j′, 1, 1, k′] = _pbc_block(F_left, h, F_right)
+                output[site][j′, 1, 1, k′] = _pbc_block(F_left, h, F_right; inverse_braiding)
             end
         end
     end
 
-    # starter: the wrap line starts here, with an inverse twist
+    # starter: the wrap line starts here, with an inverse twist (a twist for `inverse_braiding`)
     for (I, h) in nonzero_pairs(H[1])
         j, _, _, k = I.I
         # apply [j, k] above
@@ -345,8 +352,8 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             F_right = fusers[2][k, end, end]
             j′ = indmap[k, chi, chi]
             j′ == 1 && continue
-            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, chi), 2; inv = true)
-            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right)
+            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, chi), 2; inv = !inverse_braiding)
+            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right; inverse_braiding)
         end
 
         # apply [j, k] below
@@ -354,8 +361,8 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             F_right = fusers[2][1, j, k]
             j′ = indmap[1, j, k]
             j′ == 1 && continue
-            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, j), 2; inv = true)
-            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right)
+            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, j), 2; inv = !inverse_braiding)
+            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right; inverse_braiding)
         end
     end
 
@@ -367,7 +374,9 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             k′ = indmap[j, k, chi]
             k′ == size(output[end], 1) && continue
             cup = _pbc_cup(A, rightunitspace(V_wrap), V_wrap, k)
-            output[end][k′, 1, 1, 1] = _pbc_block(F_left, h, cup; inverse_braiding = k < chi)
+            output[end][k′, 1, 1, 1] = _pbc_block(
+                F_left, h, cup; inverse_braiding = inverse_braiding ⊻ (k < chi)
+            )
         end
     end
 
