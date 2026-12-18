@@ -226,6 +226,33 @@ function _indmap_pbc(chi)
     return indmap, chi_
 end
 
+# closes wrap level `b` at the boundary with virtual space `V_unit`
+function _pbc_cup(A, V_unit, V_wrap, b)
+    Vu = only(V_unit)
+    util = isometry(A, Vu ← one(Vu))
+    @plansor cup[-1; -2 -3] := id(A, V_wrap[b])[-2; -3] * util[-1]
+    return cup
+end
+
+# the block of `periodic_boundary_conditions(::InfiniteMPO)` for a single MPO entry `h`
+function _pbc_block(F_left, h, F_right; inverse_braiding::Bool = false)
+    if inverse_braiding
+        @plansor o[-1 -2; -3 -4] := F_left[-1; 1 2] * τ'[-3 1; 4 3] * h[2 -2; 3 5] *
+            conj(F_right[-4; 4 5])
+    else
+        @plansor o[-1 -2; -3 -4] := F_left[-1; 1 2] * τ[-3 1; 4 3] * h[2 -2; 3 5] *
+            conj(F_right[-4; 4 5])
+    end
+    return o
+end
+
+"""
+    periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L::Int)
+
+Convert an infinite MPO Hamiltonian into a finite one of length `L` with periodic boundary
+conditions. For anyonic symmetries, a term that crosses the boundary acts as if its sites at
+the right end of the chain were braided to the left end, passing under all other sites.
+"""
 function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
     mod(L, length(H)) == 0 ||
         throw(ArgumentError("length $L is not a multiple of the infinite unitcell"))
@@ -242,10 +269,11 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
     V_wrap = left_virtualspace(H, 1)
     fusers = PeriodicVector(
         map(1:L) do i
-            V_top = left_virtualspace(H, i)
-            V_bot = left_virtualspace(H, i)
-            return map(Iterators.product(V_top.spaces, V_wrap.spaces, V_bot.spaces)) do (v_top, v_wrap, v_bot)
-                return isomorphism(A, fuse(v_top ⊗ v_wrap' ⊗ v_bot), v_top ⊗ v_wrap' ⊗ v_bot)
+            V = left_virtualspace(H, i)
+            # the wrap line next to the active MPO line: top (a), or bottom (c) when top is idle
+            return map(Iterators.product(1:chi, 1:chi, 1:chi)) do (a, b, c)
+                W = V_wrap[b]' ⊗ V[a == 1 ? c : a]
+                return isomorphism(A, fuse(W), W)
             end
         end
     )
@@ -290,10 +318,10 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
                 F_right = fusers[site + 1][k, i, l]
                 j′ = indmap[j, i, l]
                 k′ = indmap[k, i, l]
-                ((j′ == 1 && k′ == 1) || (j′ == size(output[site], 1) && k′ == size(output[site], 4))) && continue
-                @plansor o[-1 -2; -3 -4] := h[1 2; -3 6] * F_left[-1; 1 3 5] *
-                    conj(F_right[-4; 6 7 8]) * τ[2 3; 7 4] * τ[4 5; 8 -2]
-                output[site][j′, 1, 1, k′] = o
+                # j == k == 1 is idle, which "below" already sets (with the braiding, not its inverse)
+                ((j == k == 1) || (j′ == size(output[site], 1) && k′ == size(output[site], 4))) && continue
+                # i < chi: this term crosses the boundary, the wrap line passes over its legs
+                output[site][j′, 1, 1, k′] = _pbc_block(F_left, h, F_right; inverse_braiding = i < chi)
             end
 
             # apply [j, k] below
@@ -304,14 +332,12 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
                 j′ = indmap[i, l, j]
                 k′ = indmap[i, l, k]
                 ((j′ == 1 && k′ == 1) || (j′ == size(output[site], 1) && k′ == size(output[site], 4))) && continue
-                @plansor o[-1 -2; -3 -4] := h[1 -2; 3 6] * F_left[-1; 4 2 1] *
-                    conj(F_right[-4; 8 7 6]) * τ[5 2; 7 3] * τ[-3 4; 8 5]
-                output[site][j′, 1, 1, k′] = o
+                output[site][j′, 1, 1, k′] = _pbc_block(F_left, h, F_right)
             end
         end
     end
 
-    # starter
+    # starter: the wrap line starts here, with an inverse twist
     for (I, h) in nonzero_pairs(H[1])
         j, _, _, k = I.I
         # apply [j, k] above
@@ -319,8 +345,8 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             F_right = fusers[2][k, end, end]
             j′ = indmap[k, chi, chi]
             j′ == 1 && continue
-            @plansor o[-1 -2; -3 -4] := h[-1 -2; -3 2] * conj(F_right[-4; 2 3 3])
-            output[1][1, 1, 1, j′] = o
+            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, chi), 2; inv = true)
+            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right)
         end
 
         # apply [j, k] below
@@ -328,9 +354,8 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             F_right = fusers[2][1, j, k]
             j′ = indmap[1, j, k]
             j′ == 1 && continue
-            @plansor o[-1 -2; -3 -4] := h[4 -2; 3 1] * conj(F_right[-4; 6 2 1]) *
-                τ[5 4; 2 3] * τ[-3 -1; 6 5]
-            output[1][1, 1, 1, j′] = o
+            cup = twist!(_pbc_cup(A, leftunitspace(V_wrap), V_wrap, j), 2; inv = true)
+            output[1][1, 1, 1, j′] = _pbc_block(cup, h, F_right)
         end
     end
 
@@ -341,9 +366,8 @@ function periodic_boundary_conditions(H::InfiniteMPOHamiltonian, L = length(H))
             F_left = fusers[end][j, k, chi]
             k′ = indmap[j, k, chi]
             k′ == size(output[end], 1) && continue
-            @plansor o[-1 -2; -3 -4] := F_left[-1; 1 2 6] * h[1 3; -3 4] * τ[3 2; 4 5] *
-                τ[5 6; -4 -2]
-            output[end][k′, 1, 1, 1] = o
+            cup = _pbc_cup(A, rightunitspace(V_wrap), V_wrap, k)
+            output[end][k′, 1, 1, 1] = _pbc_block(F_left, h, cup; inverse_braiding = k < chi)
         end
     end
 
