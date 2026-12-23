@@ -7,6 +7,7 @@ println("
 using .TestSetup
 using Test, TestExtras
 using MPSKit
+using MPSKit: BufferAllocator, DefaultAllocator
 using TensorKit
 using TensorKit: ℙ
 using Random
@@ -143,16 +144,27 @@ end
         ψ₂ = FiniteMPS(L, ℂ^2, ℂ^10)
 
         O = classical_ising(; L)
-        ψ₂, = approximate(ψ₂, (O, ψ₁), alg)
+        allocator = BufferAllocator()
+        ψ₂, envs, _ = approximate(ψ₂, (O, ψ₁), alg; allocator)
+        @test length(allocator) > 0 && isempty(allocator)
 
+        # Reusing scratch for the restart must leave the first result intact.
+        restart = MPSKit.setproperties(alg; tol = 1.0e-2, miniter = 3, verbosity = 0)
+        _, _, info = @inferred approximate!(copy(ψ₂), (O, ψ₁), restart, envs; allocator)
+        @test isempty(allocator)
         @test norm(O * ψ₁ - ψ₂) ≈ 0 atol = 0.001
-
-        # restarting from the converged state takes exactly `miniter` sweeps
-        _, _, info = approximate(
-            ψ₂, (O, ψ₁), MPSKit.setproperties(alg; tol = 1.0e-2, miniter = 3, verbosity = 0)
-        )
         @test info.numiter == 3
         @test_throws ArgumentError MPSKit.setproperties(alg; maxiter = 2, miniter = 3)
+    end
+
+    @testset "Zipup followed by DMRG2 & DMRG" begin
+        O, ψ = _random_mpo_mps(ℂ^2, ℂ^3, 6)
+        allocator = BufferAllocator()
+        guess, = @inferred approximate((O, ψ), Zipup(; trunc = truncrank(3)); allocator)
+        @test length(allocator) > 0 && isempty(allocator)
+        got, = approximate(guess, (O, ψ); trunc = truncrank(8), allocator, maxiter = 1, verbosity = 0)
+        ref = O * ψ
+        @test norm(got - ref) / norm(ref) < 1.0e-10
     end
 
     @testset "MPOHamiltonian * finitemps1 ≈ finitemps2" for alg in finite_algs
@@ -234,26 +246,20 @@ end
         (pspace, Dspace, Dcut) in zipup_spacelist, left_to_right in (true, false)
         O, ψ = _random_mpo_mps(pspace, Dspace, 6)
         alg = Zipup(; trunc = (truncrank(2Dcut), truncrank(Dcut)), left_to_right)
-        ref, info_ref = approximate((O, ψ), alg)
+        ref, info_ref = approximate((O, ψ), alg; allocator = DefaultAllocator())
+        allocator = BufferAllocator()
 
-        # empty destination
-        dst = similar(ψ, ComplexF64)
-        got, info = approximate!(dst, (O, ψ), alg)
-        @test got === dst
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
-
-        # a destination with unrelated contents is overwritten entirely
-        dst = FiniteMPS(rand, ComplexF64, length(ψ), pspace, unitspace(Dspace) ⊕ Dspace ⊕ Dspace)
-        got, info = approximate!(dst, (O, ψ), alg)
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
-
-        # the input may serve as its own destination
-        got, info = approximate!(ψ, (O, ψ), alg)
-        @test got === ψ
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
+        # Empty, unrelated and aliased destinations. Overwrite the input last.
+        other = FiniteMPS(rand, ComplexF64, length(ψ), pspace, unitspace(Dspace) ⊕ Dspace ⊕ Dspace)
+        destinations = (similar(ψ), other, ψ)
+        for dst in destinations
+            _, info = approximate!(dst, (O, ψ), alg; allocator)
+            @test info.truncation_errors ≈ info_ref.truncation_errors
+        end
+        @test length(allocator) > 0 && isempty(allocator)
+        for dst in destinations
+            @test norm(ref - dst) / norm(ref) < 1.0e-12
+        end
     end
 
     @testset "Zip-up with non-trivial boundary spaces $(spacetype(pspace))" for (pspace, Dspace, _) in zipup_spacelist

@@ -86,6 +86,15 @@ end
     end
 end
 
+@testset "Lazy MPO environments" for build in (AC_hamiltonian, MPSKit.AC2_hamiltonian)
+    O = classical_ising(; L = 6)
+    ψ = FiniteMPS(6, ℂ^2, ℂ^4)
+    allocator = BufferAllocator()
+    # Only the uncached environments contract tensors before the operator is applied.
+    build(3, ψ, O, ψ, environments(ψ, O, ψ); prepare = false, allocator)
+    @test length(allocator) > 0 && isempty(allocator)
+end
+
 @testset "the three allocators agree" begin
     # Every allocator has to produce the same numbers; the shared one in particular serves its
     # intermediates from `PtrArray`s rather than `Vector`s, which is a different code path in

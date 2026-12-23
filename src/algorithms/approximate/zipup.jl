@@ -6,12 +6,13 @@ followed by a zip-down sweep in the opposite direction. The MPO and MPS are cont
 time, and the enlarged virtual bond is truncated immediately. The sweep direction is selected by
 `left_to_right`.
 
-    approximate((O, ϕ), alg::Zipup) -> ψ, info
-    approximate!(ψ, (O, ϕ), alg::Zipup) -> ψ, info
+    approximate((O, ϕ), alg::Zipup; allocator) -> ψ, info
+    approximate!(ψ, (O, ϕ), alg::Zipup; allocator) -> ψ, info
 
 Contrary to the variational algorithms, this algorithm requires no initial guess:
 the in-place version simply uses `ψ` as the destination of the sweep, overwriting its contents, and may alias `ϕ`.
 The out-of-place version allocates a destination with the promoted scalar type of `O` and `ϕ`.
+Pass the same `allocator` to successive calls to reuse temporary storage for MPO–MPS contractions.
 Both return an [`AlgorithmInfo`](@ref) alongside the approximated state which contains the truncation information.
 
 # Constructors
@@ -63,7 +64,7 @@ function Zipup(; trunc, alg_svd = Defaults.alg_svd(), left_to_right::Bool = true
     end
 end
 
-function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipup)
+function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipup; kwargs...)
     N = check_length(ψ, O, ϕ)
     T = TensorOperations.promote_contract(scalartype(O), scalartype(ϕ))
     promote_type(T, scalartype(ψ)) === scalartype(ψ) ||
@@ -73,23 +74,20 @@ function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipu
             throw(SpaceMismatch("MPO input physical space does not match MPS physical space at site $i"))
     end
 
-    ψ, ϵ_truncs = if alg.left_to_right
-        zip_left_right!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown)
-    else
-        zip_right_left!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown)
-    end
+    zip! = alg.left_to_right ? zip_left_right! : zip_right_left!
+    ψ, ϵ_truncs = zip!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown; kwargs...)
     return ψ, AlgorithmInfo(; truncation_errors = ϵ_truncs)
 end
 
-function approximate(Oϕ::Tuple{Any, <:FiniteMPS}, alg::Zipup)
+function approximate(Oϕ::Tuple{Any, <:FiniteMPS}, alg::Zipup; kwargs...)
     O, ϕ = Oϕ
     T = TensorOperations.promote_contract(scalartype(O), scalartype(ϕ))
-    return approximate!(similar(ϕ, T), Oϕ, alg)
+    return approximate!(similar(ϕ, T), Oϕ, alg; kwargs...)
 end
 
 @doc """
-    zip_left_right!(ψ, O, ϕ, alg_zipup, [alg_zipdown]) -> ψ, ϵ
-    zip_right_left!(ψ, O, ϕ, alg_zipup, [alg_zipdown]) -> ψ, ϵ
+    zip_left_right!(ψ, O, ϕ, alg_zipup, [alg_zipdown]; allocator) -> ψ, ϵ
+    zip_right_left!(ψ, O, ϕ, alg_zipup, [alg_zipdown]; allocator) -> ψ, ϵ
 
 Contract the MPO `O` with the MPS `ϕ` in a single sweep, truncating the enlarged virtual bond at every
 site with `alg_zipup`, and write the result into `ψ`. `zip_left_right!` zips up from left to right,
@@ -103,7 +101,10 @@ by the last cut made there.
 zip_left_right!
 @doc (@doc zip_left_right!) zip_right_left!
 
-function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
+function zip_left_right!(
+        ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing;
+        allocator = default_allocator(ψ, SerialScheduler())
+    )
     N = length(ψ)
 
     # obtain all input tensors before overwriting the destination, such that `ψ === ϕ` is allowed:
@@ -111,7 +112,6 @@ function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
     Aϕs = map(i -> i == 1 ? ϕ.AC[1] : ϕ.AR[i], 1:N)
 
     # the sweep re-derives the entire state: discard all cached tensors, as their spaces are stale
-    # TODO: "reallocate" tensors?"
     foreach(f -> fill!(f, missing), (ψ.ALs, ψ.ARs, ψ.ACs, ψ.Cs))
 
     A = storagetype(eltype(ψ))
@@ -120,12 +120,12 @@ function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
 
     # zip up from left to right, leaving the gauge center on the last site
     for i in 1:(N - 1)
-        Aᶻ = _fuse_mpo_mps_left(O[i], Aϕs[i], Fₗ)
+        Aᶻ = _fuse_mpo_mps_left(O[i], Aϕs[i], Fₗ; allocator)
         AL, Fₗ, ϵ_truncs[i] = left_gauge(Aᶻ, alg_zipup) # right factor doubles as the next left fuser
         ψ.ALs[i] = AL
     end
     Fᵣ = fuser(A, right_virtualspace(Aϕs[N]), right_virtualspace(O, N))
-    ψ.ACs[N] = _fuse_mpo_mps(O[N], Aϕs[N], Fₗ, Fᵣ)
+    ψ.ACs[N] = _fuse_mpo_mps(O[N], Aϕs[N], Fₗ, Fᵣ; allocator)
 
     # zip down from right to left, truncating in a locally gauged basis
     if !isnothing(alg_zipdown)
@@ -137,7 +137,10 @@ function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
     return ψ, ϵ_truncs
 end
 
-function zip_right_left!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
+function zip_right_left!(
+        ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing;
+        allocator = default_allocator(ψ, SerialScheduler())
+    )
     N = length(ψ)
 
     Aϕs = map(i -> i == N ? ϕ.AC[N] : ϕ.AL[i], 1:N)
@@ -152,13 +155,13 @@ function zip_right_left!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
 
     # zip up from right to left, leaving the gauge center on the first site
     for i in N:-1:2
-        Aᶻ = _fuse_mpo_mps_right(O[i], Aϕs[i], Fᵣ)
+        Aᶻ = _fuse_mpo_mps_right(O[i], Aϕs[i], Fᵣ; allocator)
         Fᵣ, AR, ϵ_truncs[i - 1] = _right_gauge_zip(Aᶻ, alg_zipup) # left factor doubles as the next right fuser
         ψ.ARs[i] = AR
     end
     # the carry is oriented such that it can simply be composed with the last local tensor
     Fₗ = fuser(A, left_virtualspace(Aϕs[1]), left_virtualspace(O, 1))
-    ψ.ACs[1] = _fuse_mpo_mps_left(O[1], Aϕs[1], Fₗ) * Fᵣ
+    ψ.ACs[1] = _fuse_mpo_mps_left(O[1], Aϕs[1], Fₗ; allocator) * Fᵣ
 
     # zip down from left to right, truncating in a locally gauged basis
     if !isnothing(alg_zipdown)
