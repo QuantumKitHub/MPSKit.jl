@@ -21,6 +21,10 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Added
 
+- `periodic_boundary_conditions(::InfiniteMPOHamiltonian, L; inverse_braiding = false)`: with
+  `inverse_braiding = true`, a term that crosses the boundary passes over all other sites instead
+  of under them. This only matters for anyonic symmetries. ([#573](https://github.com/QuantumKitHub/MPSKit.jl/pull/573))
+
 ### Changed
 
 ### Deprecated
@@ -28,6 +32,11 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 ### Removed
 
 ### Fixed
+
+- `periodic_boundary_conditions(::InfiniteMPOHamiltonian, L)` no longer returns a wrong,
+  non-Hermitian Hamiltonian for anyonic symmetries. A term that crosses the boundary now acts as if
+  its sites at the right end of the chain were braided to the left end, passing under all other
+  sites. For bosons and fermions the result is unchanged. ([#543](https://github.com/QuantumKitHub/MPSKit.jl/pull/573))
 
 ### Performance
 
