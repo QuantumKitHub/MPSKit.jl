@@ -31,6 +31,8 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Performance
 
+- Reduce allocations by reusing scratch space within `Zipup` sweeps and when updating lazy MPO environments in `DMRG` and `DMRG2`.
+
 ## [0.14.2](https://github.com/QuantumKitHub/MPSKit.jl/compare/v0.14.1...v0.14.2) - 2026-12-08
 
 ### Added

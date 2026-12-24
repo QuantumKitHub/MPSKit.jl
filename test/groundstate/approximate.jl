@@ -234,26 +234,16 @@ end
         (pspace, Dspace, Dcut) in zipup_spacelist, left_to_right in (true, false)
         O, ψ = _random_mpo_mps(pspace, Dspace, 6)
         alg = Zipup(; trunc = (truncrank(2Dcut), truncrank(Dcut)), left_to_right)
-        ref, info_ref = approximate((O, ψ), alg)
+        ref, info_ref = @inferred approximate((O, ψ), alg)
 
-        # empty destination
-        dst = similar(ψ, ComplexF64)
-        got, info = approximate!(dst, (O, ψ), alg)
-        @test got === dst
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
-
-        # a destination with unrelated contents is overwritten entirely
-        dst = FiniteMPS(rand, ComplexF64, length(ψ), pspace, unitspace(Dspace) ⊕ Dspace ⊕ Dspace)
-        got, info = approximate!(dst, (O, ψ), alg)
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
-
-        # the input may serve as its own destination
-        got, info = approximate!(ψ, (O, ψ), alg)
-        @test got === ψ
-        @test norm(ref - got) / norm(ref) < 1.0e-12
-        @test info.truncation_errors ≈ info_ref.truncation_errors
+        # Empty, unrelated and aliased destinations. Overwrite the input last.
+        other = FiniteMPS(rand, ComplexF64, length(ψ), pspace, unitspace(Dspace) ⊕ Dspace ⊕ Dspace)
+        for dst in (similar(ψ), other, ψ)
+            got, info = approximate!(dst, (O, ψ), alg)
+            @test got === dst
+            @test norm(ref - dst) / norm(ref) < 1.0e-12
+            @test info.truncation_errors ≈ info_ref.truncation_errors
+        end
     end
 
     @testset "Zip-up with non-trivial boundary spaces $(spacetype(pspace))" for (pspace, Dspace, _) in zipup_spacelist

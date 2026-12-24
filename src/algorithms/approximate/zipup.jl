@@ -105,6 +105,7 @@ zip_left_right!
 
 function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
     N = length(ψ)
+    allocator = default_allocator(ψ, SerialScheduler())
 
     # obtain all input tensors before overwriting the destination, such that `ψ === ϕ` is allowed:
     # from here on, the input is only queried through `Aϕs`, never through `ϕ` itself
@@ -120,12 +121,12 @@ function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
 
     # zip up from left to right, leaving the gauge center on the last site
     for i in 1:(N - 1)
-        Aᶻ = _fuse_mpo_mps_left(O[i], Aϕs[i], Fₗ)
+        Aᶻ = _fuse_mpo_mps_left(O[i], Aϕs[i], Fₗ; allocator)
         AL, Fₗ, ϵ_truncs[i] = left_gauge(Aᶻ, alg_zipup) # right factor doubles as the next left fuser
         ψ.ALs[i] = AL
     end
     Fᵣ = fuser(A, right_virtualspace(Aϕs[N]), right_virtualspace(O, N))
-    ψ.ACs[N] = _fuse_mpo_mps(O[N], Aϕs[N], Fₗ, Fᵣ)
+    ψ.ACs[N] = _fuse_mpo_mps(O[N], Aϕs[N], Fₗ, Fᵣ; allocator)
 
     # zip down from right to left, truncating in a locally gauged basis
     if !isnothing(alg_zipdown)
@@ -139,6 +140,7 @@ end
 
 function zip_right_left!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
     N = length(ψ)
+    allocator = default_allocator(ψ, SerialScheduler())
 
     Aϕs = map(i -> i == N ? ϕ.AC[N] : ϕ.AL[i], 1:N)
     foreach(f -> fill!(f, missing), (ψ.ALs, ψ.ARs, ψ.ACs, ψ.Cs))
@@ -152,13 +154,13 @@ function zip_right_left!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown
 
     # zip up from right to left, leaving the gauge center on the first site
     for i in N:-1:2
-        Aᶻ = _fuse_mpo_mps_right(O[i], Aϕs[i], Fᵣ)
+        Aᶻ = _fuse_mpo_mps_right(O[i], Aϕs[i], Fᵣ; allocator)
         Fᵣ, AR, ϵ_truncs[i - 1] = _right_gauge_zip(Aᶻ, alg_zipup) # left factor doubles as the next right fuser
         ψ.ARs[i] = AR
     end
     # the carry is oriented such that it can simply be composed with the last local tensor
     Fₗ = fuser(A, left_virtualspace(Aϕs[1]), left_virtualspace(O, 1))
-    ψ.ACs[1] = _fuse_mpo_mps_left(O[1], Aϕs[1], Fₗ) * Fᵣ
+    ψ.ACs[1] = _fuse_mpo_mps_left(O[1], Aϕs[1], Fₗ; allocator) * Fᵣ
 
     # zip down from left to right, truncating in a locally gauged basis
     if !isnothing(alg_zipdown)
