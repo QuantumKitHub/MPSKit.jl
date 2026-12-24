@@ -24,13 +24,11 @@ notes at the end of this docstring before picking one.
 
 # Keyword Arguments
 
-For finite `Zipup`, `DMRG` and `DMRG2` sweeps, pass the same `allocator` to reuse scratch space across calls in one task.
-The default is `MPSKit.default_allocator(ψ, MPSKit.SerialScheduler())`.
-
-The following options apply only when the algorithm is omitted and the target is an `(O, ψ)` pair.
-This form selects `DMRG` for finite states and `VOMPS` for infinite states.
-With an explicit algorithm, set these options on the algorithm itself.
-
+The keyword-based call (no explicit `algorithm`) is a convenience method that picks an
+algorithm for you based on the type of `ψ₀` (`DMRG`/`DMRG2` for a finite MPS, `VOMPS`/`IDMRG`/
+`IDMRG2` for an infinite MPS) and only accepts the `(O, ψ)` tuple form of `toapprox`. Once you
+pass an explicit `algorithm`, keywords are no longer accepted here — configure the algorithm
+struct itself instead (e.g. `DMRG(; tol, maxiter, verbosity)`).
 - `tol::Float64`: convergence tolerance, compared against the convergence entry of the returned
   `info` (see Returns below). Which quantity that is depends on the algorithm
 - `maxiter::Int`: maximum amount of iterations
@@ -96,7 +94,7 @@ function approximate(
         ψ::AbstractMPS, toapprox::Tuple{<:AbstractMPO, <:AbstractMPS},
         envs::AbstractMPSEnvironments = environments(ψ, toapprox...);
         tol = Defaults.tol, maxiter = Defaults.maxiter,
-        verbosity = Defaults.verbosity, trunc = nothing, kwargs...
+        verbosity = Defaults.verbosity, trunc = nothing
     )
     if isa(ψ, InfiniteMPS)
         alg = VOMPS(; tol, verbosity, maxiter)
@@ -112,8 +110,9 @@ function approximate(
         throw(ArgumentError("Unknown input state type"))
     end
 
-    return approximate(ψ, toapprox, alg, envs; kwargs...)
+    return approximate(ψ, toapprox, alg, envs)
 end
+
 
 # implementation in terms of Multiline
 function approximate(
@@ -132,9 +131,9 @@ end
 
 # dispatch to in-place method
 function approximate(
-        ψ, toapprox, alg::Union{DMRG, DMRG2, IDMRG, IDMRG2}, envs...; kwargs...
+        ψ, toapprox, alg::Union{DMRG, DMRG2, IDMRG, IDMRG2}, envs...
     )
-    return approximate!(copy(ψ), toapprox, alg, envs...; kwargs...)
+    return approximate!(copy(ψ), toapprox, alg, envs...)
 end
 
 # disambiguate

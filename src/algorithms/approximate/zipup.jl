@@ -6,13 +6,12 @@ followed by a zip-down sweep in the opposite direction. The MPO and MPS are cont
 time, and the enlarged virtual bond is truncated immediately. The sweep direction is selected by
 `left_to_right`.
 
-    approximate((O, ϕ), alg::Zipup; allocator) -> ψ, info
-    approximate!(ψ, (O, ϕ), alg::Zipup; allocator) -> ψ, info
+    approximate((O, ϕ), alg::Zipup) -> ψ, info
+    approximate!(ψ, (O, ϕ), alg::Zipup) -> ψ, info
 
 Contrary to the variational algorithms, this algorithm requires no initial guess:
 the in-place version simply uses `ψ` as the destination of the sweep, overwriting its contents, and may alias `ϕ`.
 The out-of-place version allocates a destination with the promoted scalar type of `O` and `ϕ`.
-Pass the same `allocator` to successive calls to reuse temporary storage for MPO–MPS contractions.
 Both return an [`AlgorithmInfo`](@ref) alongside the approximated state which contains the truncation information.
 
 # Constructors
@@ -64,7 +63,7 @@ function Zipup(; trunc, alg_svd = Defaults.alg_svd(), left_to_right::Bool = true
     end
 end
 
-function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipup; kwargs...)
+function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipup)
     N = check_length(ψ, O, ϕ)
     T = TensorOperations.promote_contract(scalartype(O), scalartype(ϕ))
     promote_type(T, scalartype(ψ)) === scalartype(ψ) ||
@@ -74,20 +73,23 @@ function approximate!(ψ::FiniteMPS, (O, ϕ)::Tuple{Any, <:FiniteMPS}, alg::Zipu
             throw(SpaceMismatch("MPO input physical space does not match MPS physical space at site $i"))
     end
 
-    zip! = alg.left_to_right ? zip_left_right! : zip_right_left!
-    ψ, ϵ_truncs = zip!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown; kwargs...)
+    ψ, ϵ_truncs = if alg.left_to_right
+        zip_left_right!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown)
+    else
+        zip_right_left!(ψ, O, ϕ, alg.alg_zipup, alg.alg_zipdown)
+    end
     return ψ, AlgorithmInfo(; truncation_errors = ϵ_truncs)
 end
 
-function approximate(Oϕ::Tuple{Any, <:FiniteMPS}, alg::Zipup; kwargs...)
+function approximate(Oϕ::Tuple{Any, <:FiniteMPS}, alg::Zipup)
     O, ϕ = Oϕ
     T = TensorOperations.promote_contract(scalartype(O), scalartype(ϕ))
-    return approximate!(similar(ϕ, T), Oϕ, alg; kwargs...)
+    return approximate!(similar(ϕ, T), Oϕ, alg)
 end
 
 @doc """
-    zip_left_right!(ψ, O, ϕ, alg_zipup, [alg_zipdown]; allocator) -> ψ, ϵ
-    zip_right_left!(ψ, O, ϕ, alg_zipup, [alg_zipdown]; allocator) -> ψ, ϵ
+    zip_left_right!(ψ, O, ϕ, alg_zipup, [alg_zipdown]) -> ψ, ϵ
+    zip_right_left!(ψ, O, ϕ, alg_zipup, [alg_zipdown]) -> ψ, ϵ
 
 Contract the MPO `O` with the MPS `ϕ` in a single sweep, truncating the enlarged virtual bond at every
 site with `alg_zipup`, and write the result into `ψ`. `zip_left_right!` zips up from left to right,
@@ -101,17 +103,16 @@ by the last cut made there.
 zip_left_right!
 @doc (@doc zip_left_right!) zip_right_left!
 
-function zip_left_right!(
-        ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing;
-        allocator = default_allocator(ψ, SerialScheduler())
-    )
+function zip_left_right!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
     N = length(ψ)
+    allocator = default_allocator(ψ, SerialScheduler())
 
     # obtain all input tensors before overwriting the destination, such that `ψ === ϕ` is allowed:
     # from here on, the input is only queried through `Aϕs`, never through `ϕ` itself
     Aϕs = map(i -> i == 1 ? ϕ.AC[1] : ϕ.AR[i], 1:N)
 
     # the sweep re-derives the entire state: discard all cached tensors, as their spaces are stale
+    # TODO: "reallocate" tensors?"
     foreach(f -> fill!(f, missing), (ψ.ALs, ψ.ARs, ψ.ACs, ψ.Cs))
 
     A = storagetype(eltype(ψ))
@@ -137,11 +138,9 @@ function zip_left_right!(
     return ψ, ϵ_truncs
 end
 
-function zip_right_left!(
-        ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing;
-        allocator = default_allocator(ψ, SerialScheduler())
-    )
+function zip_right_left!(ψ::FiniteMPS, O, ϕ::FiniteMPS, alg_zipup, alg_zipdown = nothing)
     N = length(ψ)
+    allocator = default_allocator(ψ, SerialScheduler())
 
     Aϕs = map(i -> i == N ? ϕ.AC[N] : ϕ.AL[i], 1:N)
     foreach(f -> fill!(f, missing), (ψ.ALs, ψ.ARs, ψ.ACs, ψ.Cs))

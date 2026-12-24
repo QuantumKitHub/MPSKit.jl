@@ -113,14 +113,6 @@ Anything MPSKit does not recognise falls back on `TensorOperations.DefaultAlloca
 That is also what device-backed states get.
 Note that the `backend` field needs no such treatment: `TensorOperations.DefaultBackend` is a placeholder that resolves to an implementation based on the types of the tensors involved, so it already selects cuTENSOR for `CuArray`-backed states.
 
-For finite MPO–MPS approximations, a single task can reuse the same allocator across `Zipup`, `DMRG` and `DMRG2` sweeps.
-
-```julia
-allocator = MPSKit.default_allocator(ψ, MPSKit.SerialScheduler())
-guess, _ = approximate((O, ψ), Zipup(; trunc); allocator)
-result, envs, info = approximate(guess, (O, ψ), DMRG(); allocator)
-```
-
 Dedicated scratch space can be turned off when memory rather than time is the binding constraint, which trades it back for garbage-collector pressure:
 
 ```julia

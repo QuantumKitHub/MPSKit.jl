@@ -11,9 +11,9 @@ end
 
 function approximate!(
         ψ::AbstractFiniteMPS, Oϕ, alg::Union{DMRG, DMRG2},
-        envs = environments(ψ, _environment_args(Oϕ)...);
-        allocator = default_allocator(ψ, SerialScheduler())
+        envs = environments(ψ, _environment_args(Oϕ)...)
     )
+    allocator = default_allocator(ψ, SerialScheduler())
     log = IterLog(alg)
     it = IterativeSolver(alg, ApproximateState(ψ, Oϕ, envs, 0, 2 * alg.tol, allocator))
 
