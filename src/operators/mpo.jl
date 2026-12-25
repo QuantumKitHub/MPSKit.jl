@@ -261,13 +261,13 @@ function Base.:*(mpo::FiniteMPO, mps::FiniteMPS)
     N = check_length(mpo, mps)
     T = TensorOperations.promote_contract(scalartype(mpo), scalartype(mps))
     A = TensorKit.similarstoragetype(eltype(mps), T)
-    Fₗ = fuser(A, left_virtualspace(mps, 1), left_virtualspace(mpo, 1))
-    A2 = Vector{tensormaptype(spacetype(mps), 2, 1, A)}(undef, N)
-    for i in 1:N
+    previous = Ref(fuser(A, left_virtualspace(mps, 1), left_virtualspace(mpo, 1)))
+    A2 = map(1:N) do i
         A1 = i == 1 ? mps.AC[1] : mps.AR[i]
+        Fₗ = previous[]
         Fᵣ = fuser(A, right_virtualspace(mps, i), right_virtualspace(mpo, i))
-        A2[i] = _fuse_mpo_mps(mpo[i], A1, Fₗ, Fᵣ)
-        Fₗ = Fᵣ
+        previous[] = Fᵣ
+        return _fuse_mpo_mps(mpo[i], A1, Fₗ, Fᵣ)
     end
     trunc = trunctol(; atol = eps(real(T)))
     return changebonds!(FiniteMPS(A2), SvdCut(; trunc); normalize = false)
