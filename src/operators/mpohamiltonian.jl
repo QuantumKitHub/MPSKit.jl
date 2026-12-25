@@ -309,14 +309,14 @@ function _split_mpoham_types(W::Matrix)::Type{<:MPOTensor}
         # find MPO type
         iTO = findall(x -> x <: MPOTensor, Ts)
         @assert !isempty(iTO) "should not happen"
-        TO = promote_type(Ts[iTO]...)
+        tensor_type = promote_type(Ts[iTO]...)
         # check scalar type
         iTE = findall(x -> x <: Number, Ts)
         if !isempty(iTE)
-            all(i -> Ts[i] <: scalartype(TO), iTE) ||
+            all(i -> Ts[i] <: scalartype(tensor_type), iTE) ||
                 throw(ArgumentError("scalar type should be a subtype of the tensor scalar type"))
         end
-        return TO
+        return tensor_type
     end
 
     # didn't work, so we check all types
@@ -501,10 +501,10 @@ Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(loc
     types = Any[O isa FiniteMPO ? eltype(O) : typeof(O) for (_, O, _) in terms]
     all(O -> isconcretetype(O) && O <: AbstractTensorMap, types) ||
         throw(ArgumentError("operators should be concretely typed tensors or MPOs thereof"))
-    T = _mpo_tensortype(types)
-    isnothing(T) && throw(ArgumentError("operators should have the same spacetype"))
-    E = mapreduce(term -> typeof(term[3]), promote_type, terms; init = scalartype(T))
-    E === scalartype(T) || (T = tensormaptype(spacetype(T), 2, 2, similarstoragetype(T, E)))
+    T₀ = _mpo_tensortype(types)
+    isnothing(T₀) && throw(ArgumentError("operators should have the same spacetype"))
+    E = mapreduce(term -> typeof(term[3]), promote_type, terms; init = scalartype(T₀))
+    T = E === scalartype(T₀) ? T₀ : tensormaptype(spacetype(T₀), 2, 2, similarstoragetype(T₀, E))
 
     # promote every operator only once, such that repeated operators stay identical
     promoted = IdDict{Any, Any}()

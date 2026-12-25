@@ -129,8 +129,8 @@ function marek_gap(above::InfiniteMPS; sector = nothing, tol_angle = 0.1, howman
         spectrum = transfer_spectrum(above; howmany, kwargs...)
         return TensorKit.SectorDict(c => marek_gap(spectrum[c]; tol_angle) for c in keys(spectrum))
     end
-    spectrum = transfer_spectrum(above; howmany = Dict(sector => howmany), kwargs...)
-    return marek_gap(spectrum[sector]; tol_angle)
+    sector_spectrum = transfer_spectrum(above; howmany = Dict(sector => howmany), kwargs...)
+    return marek_gap(sector_spectrum[sector]; tol_angle)
 end
 
 function marek_gap(spectrum::AbstractVector{T}; tol_angle = 0.1) where {T <: Number}
