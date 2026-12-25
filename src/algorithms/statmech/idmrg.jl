@@ -1,10 +1,10 @@
 function leading_boundary(
-        ψ::InfiniteMultilineMPS, operator, alg::Union{IDMRG, IDMRG2},
-        envs = environments(ψ, operator, ψ)
+        ψ₀::InfiniteMultilineMPS, operator, alg::Union{IDMRG, IDMRG2},
+        envs = environments(ψ₀, operator, ψ₀)
     )
-    allocator = default_allocator(ψ, SerialScheduler())
-    alg isa IDMRG2 && width(ψ) < 2 && throw(ArgumentError("unit cell should be >= 2"))
-    ψ = copy(ψ)
+    allocator = default_allocator(ψ₀, SerialScheduler())
+    alg isa IDMRG2 && width(ψ₀) < 2 && throw(ArgumentError("unit cell should be >= 2"))
+    ψ = copy(ψ₀)
     log = IterLog(alg)
     ϵ_truncs = alg isa IDMRG2 ?
         PeriodicMatrix(zeros(real(scalartype(ψ)), length(ψ), width(ψ))) : nothing
@@ -27,14 +27,14 @@ function leading_boundary(
 
     (; iter, ϵ) = it.state
     alg_gauge = adapt_solver(alg.alg_gauge; iter, g_global = ϵ)
-    ψ = MultilineMPS(map(identity, ψ.AR); alg_gauge.tol, alg_gauge.maxiter)
+    ψ′ = MultilineMPS(map(identity, ψ.AR); alg_gauge.tol, alg_gauge.maxiter)
 
-    recalculate!(envs, ψ, operator, ψ)
+    recalculate!(envs, ψ′, operator, ψ′)
     info = AlgorithmInfo(;
         converged = ϵ <= alg.tol, bondresidual = ϵ,
         truncation_errors = isnothing(ϵ_truncs) ? nothing : parent(ϵ_truncs), numiter = iter,
     )
-    return ψ, envs, info
+    return ψ′, envs, info
 end
 
 # only single-site IDMRG reports the leading eigenvalue in its log

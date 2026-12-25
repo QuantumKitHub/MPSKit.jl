@@ -147,8 +147,8 @@ function variance(state::InfiniteQP, H::InfiniteMPOHamiltonian, envs = environme
     gs = state.left_gs
 
     e_local = map(1:length(state)) do i
-        GL = leftenv(envs, i, gs)
-        GR = rightenv(envs, i, gs)
+        local GL = leftenv(envs, i, gs)
+        local GR = rightenv(envs, i, gs)
         return contract_mpo_expval(gs.AC[i], GL, H[i][:, :, :, end], GR[end])
     end
     lattice = physicalspace(H)

@@ -150,9 +150,10 @@ function transfer_plot_data(
         above, below = above; sectors = nothing, transferkwargs = (;), thetaorigin = 0
     )
     kwargs = (; transferkwargs...)
-    if sectors !== nothing && get(kwargs, :howmany, 20) isa Int
+    count = get(kwargs, :howmany, 20)
+    if sectors !== nothing && count isa Int
         # restrict the computation to the requested sectors
-        howmany = Dict(c => get(kwargs, :howmany, 20) for c in sectors)
+        howmany = Dict(c => count for c in sectors)
         kwargs = (; kwargs..., howmany)
     end
     spectra = transfer_spectrum(above, below; kwargs...)

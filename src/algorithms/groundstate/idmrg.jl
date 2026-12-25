@@ -131,13 +131,13 @@ function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_
     # the sweeps are serial, so one allocator serves the whole solve
     allocator = default_allocator(mps, SerialScheduler())
     ϵ = calc_galerkin(mps, operator, mps, envs; alg.backend, allocator)
-    E = zero(TensorOperations.promote_contract(scalartype(mps), scalartype(operator)))
-
-    with_verbosity(; alg.verbosity) do
+    E = with_verbosity(; alg.verbosity) do
+        energy = zero(TensorOperations.promote_contract(scalartype(mps), scalartype(operator)))
         @log_initialization begin
-            E = expectation_value(mps, operator, envs)
-            loginit!(log, ϵ, E)
+            energy = expectation_value(mps, operator, envs)
+            loginit!(log, ϵ, energy)
         end
+        return energy
     end
 
     ϵ_truncs = zeros(real(scalartype(mps)), length(mps))
@@ -161,13 +161,13 @@ function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_
 
         alg_gauge = adapt_solver(alg.alg_gauge; iter = it.state.iter, g_global = it.state.ϵ)
         ψ′ = InfiniteMPS(it.state.mps.AR; alg_gauge.tol, alg_gauge.maxiter)
-        envs = recalculate!(it.state.envs, ψ′, it.state.operator, ψ′; alg.backend)
+        final_envs = recalculate!(it.state.envs, ψ′, it.state.operator, ψ′; alg.backend)
         info = AlgorithmInfo(;
             converged = it.state.ϵ <= alg.tol, bondresidual = it.state.ϵ,
             truncation_errors = alg isa IDMRG2 ? it.state.truncation_errors : nothing,
             numiter = it.state.iter
         )
-        return ψ′, envs, info
+        return ψ′, final_envs, info
     end
 end
 
