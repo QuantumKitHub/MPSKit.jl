@@ -504,7 +504,7 @@ Base.@nospecializeinfer function _decompose_operators(lattice, @nospecialize(loc
     T₀ = _mpo_tensortype(types)
     isnothing(T₀) && throw(ArgumentError("operators should have the same spacetype"))
     E = mapreduce(term -> typeof(term[3]), promote_type, terms; init = scalartype(T₀))
-    T = E === scalartype(T₀) ? T₀ : tensormaptype(spacetype(T₀), 2, 2, similarstoragetype(T₀, E))
+    T = E === scalartype(T₀) ? T₀ : similar_scalartype(T₀, E)
 
     # promote every operator only once, such that repeated operators stay identical
     promoted = IdDict{Any, Any}()
