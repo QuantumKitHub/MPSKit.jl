@@ -13,7 +13,7 @@ function approximate!(
     with_verbosity(; alg.verbosity) do
         @log_initialization loginit!(log, it.ϵ)
         for _ in Iterators.take(it, alg.maxiter)
-            ϵ = it.ϵ
+            local ϵ = it.ϵ
             if ϵ <= alg.tol && it.iter >= alg.miniter
                 @log_convergence logfinish!(log, it.iter, ϵ)
                 break

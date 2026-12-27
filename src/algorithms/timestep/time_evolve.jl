@@ -104,8 +104,8 @@ function _time_evolve(alg, state::TimeEvolveState; verbosity::Int)
     it = IterativeSolver{typeof(alg), TimeEvolveState}(alg, state)
     t_span = state.t_span
     truncation_errors = []
-    ϵ_max = 0.0
     with_verbosity(; verbosity) do
+        ϵ_max = 0.0
         @log_initialization loginit!(log, 0.0, first(t_span))
         for (_, _, info_step) in it
             # the log shows the largest per-bond error, or zero for a non-truncating algorithm
