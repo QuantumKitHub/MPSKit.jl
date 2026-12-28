@@ -42,20 +42,40 @@ function _make_time_mpo(W::JordanMPOTensor, δ, exp_alg)
     Vₗ = left_virtualspace(W)[1:(end - 1)]
     Vᵣ = right_virtualspace(W)[1:(end - 1)]
     P = physicalspace(W)
-    O = similar(W, storagetype(W), Vₗ ⊗ P ← P ⊗ Vᵣ)
+    O = similar(
+        W, TensorKit.similarstoragetype(storagetype(W), promote_type(scalartype(W), typeof(δ))),
+        Vₗ ⊗ P ← P ⊗ Vᵣ
+    )
 
     # fill onsite first: treated exactly
     expD = exp!(scale(only(W.D), δ))
     O[1, 1, 1, 1] = insertrightunit(insertleftunit(expD, 1), 3)
 
-    # remaining entries:
+    # remaining entries: handle B, C, and A separately so D_w == 2 cuts still populate B and C
     D = W[1, 1, 1, end]
-    for j in 2:(size(W, 1) - 1), k in 2:(size(W, 4) - 1)
+    Dz = zero(D)
+    rows = 2:(size(W, 1) - 1)
+    cols = 2:(size(W, 4) - 1)
+
+    for j in rows
         B = W[j, 1, 1, end]
+        iszero(B) && continue
+        _, O[j, 1, 1, 1], _, _ = wii_solve_block!(W, zero(B), B, Dz, D, δ, exp_alg)
+    end
+    for k in cols
         C = W[1, 1, 1, k]
-        A = W[j, 1, 1, k]
-        O[j, 1, 1, k], O[j, 1, 1, 1], O[1, 1, 1, k], _ =
-            wii_solve_block!(W, A, B, C, D, δ, exp_alg)
+        iszero(C) && continue
+        _, _, O[1, 1, 1, k], _ = wii_solve_block!(W, zero(C), Dz, C, D, δ, exp_alg)
+    end
+    for j in rows
+        B = W[j, 1, 1, end]
+        b_nz = !iszero(B)
+        for k in cols
+            A = W[j, 1, 1, k]
+            C = W[1, 1, 1, k]
+            (iszero(A) && !(b_nz && !iszero(C))) && continue
+            O[j, 1, 1, k], _, _, _ = wii_solve_block!(W, A, B, C, D, δ, exp_alg)
+        end
     end
 
     return O

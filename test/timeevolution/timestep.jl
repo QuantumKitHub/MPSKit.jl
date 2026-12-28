@@ -11,6 +11,7 @@ using TensorKit
 using TensorKit: ℙ
 using LinearAlgebra: dot, norm
 using Random
+using TensorKitTensors.SpinOperators: S_plus_S_min, S_min_S_plus
 
 verbosity_full = 5
 verbosity_conv = 1
@@ -358,4 +359,43 @@ end
         @test ψ″ === ψ′
         @test ψ″.AC == ψ.AC
     end
+end
+
+@testset "WII D_w == 2 cuts and scalar promotion" begin
+    dt = 0.01
+    function check_wii_mpo(H, dt; imag_flag = false, atol = 1.0e-3)
+        O = make_time_mpo(H, dt, WII(); imaginary_evolution = imag_flag)
+        @test all(1:length(O)) do i
+            all(((_, v),) -> all(isfinite, convert(Array, v)), MPSKit.nonzero_pairs(O[i]))
+        end
+        δ = imag_flag ? -dt : -im * dt
+        @test convert(TensorMap, O) ≈ exp(δ * convert(TensorMap, H)) atol = atol
+        return O
+    end
+
+    for sym in (Trivial, U1Irrep)
+        h_xy = -(S_plus_S_min(ComplexF64, sym; spin = 1 // 2) + S_min_S_plus(ComplexF64, sym; spin = 1 // 2))
+        P = space(h_xy, 1)
+        Z = S_z(ComplexF64, sym; spin = 1 // 2)
+        H_dimer = FiniteMPOHamiltonian(fill(P, 4), (1, 2) => h_xy, (3, 4) => h_xy)
+        H_dimer_c = changebonds(H_dimer, SvdCut(; trunc = trunctol(; atol = 1.0e-12)))
+        @test size(H_dimer_c[2], 4) == 2
+        H_iso = FiniteMPOHamiltonian(fill(P, 4), (1,) => 0.3 * Z, (2, 3) => h_xy, (3, 4) => h_xy)
+        H_iso_c = changebonds(H_iso, SvdCut(; trunc = trunctol(; atol = 1.0e-12)))
+        @test size(H_iso_c[1], 4) == 2
+        for imag_flag in (false, true)
+            O_dimer = check_wii_mpo(H_dimer_c, dt; imag_flag)
+            @test scalartype(O_dimer) === ComplexF64
+            @test dim(left_virtualspace(O_dimer, 2)) >= 2
+            @test convert(TensorMap, O_dimer) ≈ convert(TensorMap, make_time_mpo(H_dimer, dt, WII(); imaginary_evolution = imag_flag)) atol = 1.0e-12
+            O_iso = check_wii_mpo(H_iso_c, dt; imag_flag)
+            @test scalartype(O_iso) === ComplexF64
+            @test dim(left_virtualspace(O_iso, 3)) >= 2
+        end
+    end
+
+    Z_t = S_z(ComplexF64, Trivial; spin = 1 // 2)
+    H_inf = InfiniteMPOHamiltonian(PeriodicVector([space(Z_t, 1)]), (1,) => 0.5 * Z_t)
+    @test size(H_inf[1], 1) == 2 && size(H_inf[1], 4) == 2
+    @test all(isfinite, convert(Array, make_time_mpo(H_inf, dt, WII())[1][1, 1, 1, 1]))
 end
