@@ -239,3 +239,14 @@ end
     @test convert(TensorMap, Oᶜ + Oᵣ) ≈ oᶜ + oᵣ
     @test scalartype(Oᵣ + Oᵣ) == Float64
 end
+
+@testset "mul_tail! with a missing bond sector" begin
+    X, Y, Z = U1Space(0 => 1), U1Space(1 => 1), U1Space(2 => 1)
+    U, V, W = Y ⊕ Z, X ⊕ Z, X ⊕ Y
+    # Two input legs bypass the mul! shortcut. Only C has a charge-1 block.
+    A = ones(ComplexF64, U ← V ⊗ X)
+    B = ones(ComplexF64, V ← W)
+    C = ones(ComplexF64, U ← W ⊗ X)
+    MPSKit.mul_tail!(C, A, B, 2.0, 3.0)
+    @test only(block(C, U1Irrep(1))) ≈ 3.0
+end
