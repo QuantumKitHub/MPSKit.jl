@@ -325,8 +325,12 @@ Currently supported for the finite-system algorithms [`DMRG`](@ref) and [`DMRG2`
     stopping test. `info.truncation_errors` holds, per bond, what the last cut there discarded
     (all zero for a gauge that does not truncate). See [`AlgorithmInfo`](@ref).
 """
+_default_dmrg_envs(ψ::FiniteMPS, H::Union{FiniteMPO, FiniteMPOHamiltonian}) =
+    environments(ψ, H, nothing)
+_default_dmrg_envs(ψ, H) = environments(ψ, H, ψ)
+
 function find_groundstate!(
-        ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs = environments(ψ, H, ψ)
+        ψ::AbstractFiniteMPS, H, alg::Union{DMRG, DMRG2}, envs = _default_dmrg_envs(ψ, H)
     )
     # the sweep is serial, so a single allocator serves all local updates
     allocator = default_allocator(ψ, SerialScheduler())

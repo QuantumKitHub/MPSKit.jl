@@ -599,3 +599,20 @@ end
         @test ψ isa InfiniteMPS
     end
 end
+
+@testset "Concrete FiniteEnvironments return types" begin
+    H = open_boundary_conditions(transverse_field_ising(), 6)
+    ψ = FiniteMPS(6, ℂ^2, ℂ^4)
+    envs_2arg = @inferred environments(ψ, H)
+    envs_nothing = @inferred environments(ψ, H, nothing)
+    envs_default = @inferred MPSKit._default_dmrg_envs(ψ, H)
+    @test typeof(envs_2arg) === typeof(envs_nothing)
+    @test typeof(envs_default) === typeof(envs_nothing)
+    @test isconcretetype(Base.infer_return_type(environments, Tuple{typeof(ψ), typeof(H)}))
+    @test isconcretetype(Base.infer_return_type(environments, Tuple{typeof(ψ), typeof(H), Nothing}))
+    @test isconcretetype(Base.infer_return_type(MPSKit._default_dmrg_envs, Tuple{typeof(ψ), typeof(H)}))
+    rt_3arg = Base.infer_return_type(environments, Tuple{typeof(ψ), typeof(H), typeof(ψ)})
+    @test rt_3arg isa Union && isconcretetype(rt_3arg.a) && isconcretetype(rt_3arg.b)
+    ψ_gs, envs_gs, _ = find_groundstate(ψ, H, DMRG(; maxiter = 2, verbosity = 0))
+    @test envs_gs isa MPSKit.FiniteEnvironments{Nothing}
+end

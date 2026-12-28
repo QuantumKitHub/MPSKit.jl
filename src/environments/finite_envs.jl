@@ -46,8 +46,9 @@ with environments of type `G`, or `nothing` if `operator` has no prepared halves
 """
 environment_halves(operator, G, N) = nothing
 
-function initialize_environments(below::AbstractFiniteMPS, operator, above, leftstart, rightstart)
-    above = above === below ? nothing : above
+function _build_finite_environments(
+        below::AbstractFiniteMPS, operator::B, above::A, leftstart, rightstart
+    ) where {A, B}
     N = length(below)
     leftenvs = [i == 0 ? leftstart : similar(leftstart) for i in 0:N]
     rightenvs = [i == N ? rightstart : similar(rightstart) for i in 0:N]
@@ -57,6 +58,26 @@ function initialize_environments(below::AbstractFiniteMPS, operator, above, left
     return FiniteEnvironments(
         above, operator, fill(t, N), fill(t, N), leftenvs, rightenvs, halves
     )
+end
+
+function initialize_environments(below::AbstractFiniteMPS, operator, above, leftstart, rightstart)
+    if above === below
+        return _build_finite_environments(below, operator, nothing, leftstart, rightstart)
+    else
+        return _build_finite_environments(below, operator, above, leftstart, rightstart)
+    end
+end
+function initialize_environments(
+        below::AbstractFiniteMPS, operator, ::Nothing, leftstart, rightstart
+    )
+    return _build_finite_environments(below, operator, nothing, leftstart, rightstart)
+end
+
+function environments(
+        below::FiniteMPS, operator::Union{FiniteMPO, FiniteMPOHamiltonian};
+        leftstart = nothing, rightstart = nothing
+    )
+    return environments(below, operator, nothing; leftstart, rightstart)
 end
 
 function environments(
