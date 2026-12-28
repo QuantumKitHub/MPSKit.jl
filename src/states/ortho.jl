@@ -223,12 +223,20 @@ end
 # Implementation
 # --------------
 
+function _clamp_tolgauge(tol::Real, ::Type{T}; factor::Int = 100) where {T <: Number}
+    tol === Defaults.tolgauge || return tol
+    R = real(T)
+    R === Float64 && return tol
+    return max(tol, oftype(float(tol), factor * eps(R)))
+end
+
 function uniform_leftorth!(
         (AL, C), A, C₀, alg::LeftCanonical;
         timeroutput = NoTimerOutput(),
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     C[end] = normalize!(C₀)
+    tol = _clamp_tolgauge(alg.tol, scalartype(C₀))
     return with_verbosity(; alg.verbosity) do
         # initialize algorithm and temporary variables
         log = IterLog(alg)
@@ -241,7 +249,7 @@ function uniform_leftorth!(
         # iteratively solve
         for (AL, C) in it
             iter, ϵ = it.iter, it.ϵ
-            if ϵ <= it.tol
+            if ϵ <= tol
                 @log_convergence logfinish!(log, iter, ϵ)
                 return AL, C
             elseif iter > it.maxiter
@@ -272,6 +280,10 @@ function gauge_eigsolve_step!(it::IterativeSolver{LeftCanonical}, state)
     (; AL, C, A, iter, ϵ, backend, allocator) = state
     if iter ≥ it.eig_miniter
         alg_eigsolve = adapt_solver(it.alg_eigsolve; iter = 1, g_global = ϵ^2)
+        tol_floor = _clamp_tolgauge(Defaults.tolgauge, scalartype(C[end]))
+        if it.tol === Defaults.tolgauge && hasproperty(alg_eigsolve, :tol) && alg_eigsolve.tol < tol_floor
+            alg_eigsolve = Accessors.@set alg_eigsolve.tol = tol_floor
+        end
         _, vec = fixedpoint(
             flip(TransferMatrix(A, AL; backend, allocator)), C[end], :LM, alg_eigsolve
         )
@@ -298,6 +310,7 @@ function uniform_rightorth!(
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
     )
     C[end] = normalize!(C₀)
+    tol = _clamp_tolgauge(alg.tol, scalartype(C₀))
     return with_verbosity(; alg.verbosity) do
         # initialize algorithm and temporary variables
         log = IterLog(alg)
@@ -309,7 +322,7 @@ function uniform_rightorth!(
         # iteratively solve
         for (AR, C) in it
             iter, ϵ = it.iter, it.ϵ
-            if ϵ <= it.tol
+            if ϵ <= tol
                 @log_convergence logfinish!(log, iter, ϵ)
                 return AR, C
             elseif iter > it.maxiter
@@ -337,6 +350,10 @@ function gauge_eigsolve_step!(it::IterativeSolver{RightCanonical}, state)
     (; AR, C, A, iter, ϵ, backend, allocator) = state
     if iter ≥ it.eig_miniter
         alg_eigsolve = adapt_solver(it.alg_eigsolve; iter = 1, g_global = ϵ^2)
+        tol_floor = _clamp_tolgauge(Defaults.tolgauge, scalartype(C[end]))
+        if it.tol === Defaults.tolgauge && hasproperty(alg_eigsolve, :tol) && alg_eigsolve.tol < tol_floor
+            alg_eigsolve = Accessors.@set alg_eigsolve.tol = tol_floor
+        end
         _, vec = fixedpoint(
             TransferMatrix(A, AR; backend, allocator), C[end], :LM, alg_eigsolve
         )
