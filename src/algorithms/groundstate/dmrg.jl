@@ -134,6 +134,11 @@ function DMRG(;
     )
 end
 
+function _update_decay_rate(normres::Real, ϵ_local::Real, numops::Integer)
+    (ϵ_local > 0 && isfinite(ϵ_local) && isfinite(normres)) || return 0.0
+    return clamp((normres / ϵ_local)^(1 / max(1, numops)), 1.0e-3, 0.999)
+end
+
 function local_update!(
         site, direction,
         ψ, O, alg::DMRG, envs,
@@ -162,7 +167,7 @@ function local_update!(
     )
 
     # 4. bookkeeping: measured contraction factor per matvec, kept a strict contraction in (0, 1)
-    decay_rate = clamp((first(info.normres) / ϵ_local)^(1 / max(1, info.numops)), 1.0e-3, 0.999)
+    decay_rate = _update_decay_rate(first(info.normres), ϵ_local, info.numops)
 
     @debug "DMRG local update" site direction numops = info.numops normres = first(info.normres) krylovdim = alg_eigsolve.krylovdim maxiter = alg_eigsolve.maxiter tol = alg_eigsolve.tol decay_rate ϵ_local
 
@@ -189,7 +194,7 @@ function galerkin_expand!(site, direction, ψ, O, alg_expand::OptimalExpand, env
     AC2 = AC2_projection(bond, ψ, O, ψ, envs; alg_expand.backend, allocator)
     AC´ = direction === Val(:right) ? AC2 * adjoint(_transpose_tail(ψ.AR[site + 1])) :
         _transpose_front(adjoint(ψ.AL[site - 1]) * AC2)
-    ϵ = norm(project_complement!(normalize!(AC´), ψ.AL[site]))
+    ϵ = _galerkin_complement_norm(AC´, ψ.AL[site])
     expand_from_projection!(site, direction, ψ, AC2, alg_expand)
     return ϵ
 end
@@ -269,9 +274,7 @@ function local_update!(
 
     kind = direction === Val(:right) ? :ACAR : :ALAC
     ac2 = AC2(ψ, pos; kind)
-    AC2′ = normalize!(Heff * ac2)
-    project_complement!(AC2′, ψ.AL[pos])
-    ϵ_local = norm(AC2′)
+    ϵ_local = _galerkin_complement_norm(Heff * ac2, ψ.AL[pos])
 
     # 1. local two-site update
     alg_eigsolve = adapt_solver(alg.alg_eigsolve; decay_rate, g_local = ϵ_local, g_global = ϵ_global, eps_trunc = ϵ_trunc)
@@ -287,7 +290,7 @@ function local_update!(
     ψ, ϵ_trunc = @timeit timeroutput "gauge" gauge2!(ψ, pos, direction, O, envs, newA2center, alg_gauge; normalize = true)
 
     # 3. bookkeeping: measured contraction factor per matvec, kept a strict contraction in (0, 1)
-    decay_rate = clamp((first(info.normres) / ϵ_local)^(1 / max(1, info.numops)), 1.0e-3, 0.999)
+    decay_rate = _update_decay_rate(first(info.normres), ϵ_local, info.numops)
 
     @debug "DMRG2 local update" pos direction numops = info.numops normres = first(info.normres) krylovdim = alg_eigsolve.krylovdim maxiter = alg_eigsolve.maxiter tol = alg_eigsolve.tol decay_rate ϵ_local ϵ_trunc
 
