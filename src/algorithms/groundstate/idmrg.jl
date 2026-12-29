@@ -96,23 +96,23 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref), [`leading_bounda
 end
 
 # Internal state of the IDMRG/IDMRG2 algorithms
-struct IDMRGState{S, O, E, V, T, TO, A}
+struct IDMRGState{S, O, E, R <: Real, V, T, TO, A}
     mps::S
     operator::O
     envs::E
     iter::Int
-    ϵ::Float64 # TODO: Could be any <:Real
+    ϵ::R
     truncation_errors::V
     energy::T
     timeroutput::TO
     allocator::A
 end
 function IDMRGState{T}(
-        mps::S, operator::O, envs::E, iter::Int, ϵ::Float64,
+        mps::S, operator::O, envs::E, iter::Int, ϵ::R,
         truncation_errors::V, energy,
         timeroutput::TO, allocator::A,
-    ) where {S, O, E, V, T, TO, A}
-    return IDMRGState{S, O, E, V, T, TO, A}(
+    ) where {S, O, E, R, V, T, TO, A}
+    return IDMRGState{S, O, E, R, V, T, TO, A}(
         mps, operator, envs, iter, ϵ, truncation_errors, T(energy), timeroutput, allocator
     )
 end
@@ -172,14 +172,14 @@ function _find_groundstate_idmrg(mps, operator, alg::alg_type, envs) where {alg_
 end
 
 function Base.iterate(
-        it::IterativeSolver{alg_type}, state::IDMRGState{<:InfiniteMPS, <:Any, <:Any, <:Any, T}
+        it::IterativeSolver{alg_type}, state::IDMRGState{<:InfiniteMPS, <:Any, <:Any, <:Any, <:Any, T}
     ) where {alg_type <: Union{<:IDMRG, <:IDMRG2}, T}
     timeroutput = state.timeroutput
     ϵ_truncs = zero(state.truncation_errors) # fresh each sweep, filled by the sweep itself
     mps, envs, C_old, E_new = @timeit timeroutput "localupdate" localupdate_step!(it, state, ϵ_truncs)
 
     # error criterion
-    ϵ = bond_change(C_old, mps.C[0])
+    ϵ = oftype(state.ϵ, bond_change(C_old, mps.C[0]))
 
     # New energy
     ΔE = (E_new - state.energy) / 2

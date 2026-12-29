@@ -322,6 +322,20 @@ end
         @test v < 1.0e-2
     end
 
+    @testset "$(nameof(typeof(alg))) (Float32)" for alg in (
+            VUMPS(; tol = 1.0e-4, verbosity = verbosity_conv),
+            IDMRG(; tol = 1.0e-4, verbosity = verbosity_conv),
+        )
+        H = force_planar(transverse_field_ising(Float32; g = 4.0f0))
+        ψ₀ = InfiniteMPS(rand, Float32, ℙ^2, ℙ^D)
+
+        ψ, envs, info = find_groundstate(ψ₀, H, alg)
+        @test scalartype(ψ) == Float32
+        @test convergence_measure(info) isa Float32
+        @test convergence_measure(info) ≈ 0 atol = 1.0e-3
+        @test variance(ψ, H, envs) < 1.0e-2
+    end
+
     @testset "IDMRG2" begin
         ψ = repeat(InfiniteMPS(ℙ^2, ℙ^D), 2)
         H = repeat(H_ref, 2)

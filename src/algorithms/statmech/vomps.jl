@@ -54,12 +54,12 @@ Used as the `algorithm` argument of [`leading_boundary`](@ref) and [`approximate
 end
 
 # Internal state of the VOMPS algorithm
-struct VOMPSState{S, O, E}
+struct VOMPSState{S, O, E, R <: Real}
     mps::S
     operator::O
     envs::E
     iter::Int
-    ϵ::Float64
+    ϵ::R
 end
 
 function leading_boundary(

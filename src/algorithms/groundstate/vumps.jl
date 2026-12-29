@@ -58,12 +58,12 @@ Used as the `algorithm` argument of [`find_groundstate`](@ref) and [`leading_bou
 end
 
 # Internal state of the VUMPS algorithm
-struct VUMPSState{S, O, E, T}
+struct VUMPSState{S, O, E, R <: Real, T}
     mps::S
     operator::O
     envs::E
     iter::Int
-    ϵ::Float64
+    ϵ::R
     which::Symbol
     timeroutput::T
 end
