@@ -67,7 +67,7 @@ function loginit!(
         log::IterLog, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = 0
-    log.error = Float64(error)
+    log.error = error
     log.objective = objective
 
     log.t_init = log.t_prev = log.t_last = Base.time()
@@ -80,7 +80,7 @@ function logiter!(
         log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
-    log.error = Float64(error)
+    log.error = error
     log.objective = objective
 
     log.t_prev = log.t_last
@@ -94,7 +94,7 @@ function logfinish!(
         log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
-    log.error = Float64(error)
+    log.error = error
     log.objective = objective
 
     log.t_prev = log.t_last
@@ -108,7 +108,7 @@ function logcancel!(
         log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
-    log.error = Float64(error)
+    log.error = error
     log.objective = objective
 
     log.t_prev = log.t_last
