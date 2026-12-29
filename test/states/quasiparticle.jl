@@ -38,6 +38,11 @@ fast_tests && (quasiparticle_infinite_cases = quasiparticle_infinite_cases[1:1])
         #rand_quasiparticle is a private non-exported function
         ϕ₁ = LeftGaugedQP(rand, ψ)
         ϕ₂ = LeftGaugedQP(rand, ψ)
+
+        # Direct RightGaugedQP construction + indexing catches constructor space mismatches
+        # on non-self-dual virtual spaces before any `setindex!` call can mask them.
+        rg_direct = RightGaugedQP(rand, ψ)
+        @test space(rg_direct[1], 1) == left_virtualspace(ψ, 1)
         @test TensorKit.storagetype(ϕ₁) == TensorKit.storagetype(ψ)
         @test TensorKit.storagetype(typeof(ϕ₁)) == TensorKit.storagetype(ψ)
         @test TensorKit.storagetype(ϕ₂) == TensorKit.storagetype(ψ)
@@ -76,6 +81,11 @@ fast_tests && (quasiparticle_infinite_cases = quasiparticle_infinite_cases[1:1])
         #rand_quasiparticle is a private non-exported function
         ϕ₁ = LeftGaugedQP(rand, ψ)
         ϕ₂ = LeftGaugedQP(rand, ψ)
+
+        # Direct RightGaugedQP construction + indexing catches constructor space mismatches
+        # on non-self-dual virtual spaces before any `setindex!` call can mask them.
+        rg_direct = RightGaugedQP(rand, ψ)
+        @test space(rg_direct[1], 1) == left_virtualspace(ψ, 1)
 
         @test GeometryStyle(ϕ₁) == InfiniteChainStyle()
         @test GeometryStyle(typeof(ϕ₂)) == InfiniteChainStyle()

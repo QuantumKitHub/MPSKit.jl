@@ -137,7 +137,7 @@ function RightGaugedQP(
     Xs = map(enumerate(VRs)) do (i, vr)
         x = similar(
             vr, _quasiparticle_scalartype(left_gs),
-            left_virtualspace(left_gs, i)' ← excitation_space ⊗ _firstspace(vr)
+            left_virtualspace(left_gs, i) ← excitation_space ⊗ _firstspace(vr)
         )
         return fill_data!(x, datfun)
     end
