@@ -27,7 +27,7 @@ function make_time_mpo(
         H::InfiniteMPOHamiltonian, dt::Number, alg::WII;
         imaginary_evolution::Bool = false
     )
-    T = complex(promote_type(scalartype(H), typeof(dt)))
+    T = complex(scalartype(H))
     δ = imaginary_evolution ? T(-dt) : T(-im * dt)
     exp_alg = Arnoldi(; alg.tol, alg.maxiter)
 
@@ -37,15 +37,17 @@ function make_time_mpo(
     return InfiniteMPO(PeriodicArray(O))
 end
 
-function _make_time_mpo(W::JordanMPOTensor, δ, exp_alg)
+function _make_time_mpo(W::JordanMPOTensor, δ::Number, exp_alg)
+    T = δ isa Real ? scalartype(W) : complex(scalartype(W))
+    return _make_time_mpo_site(W, convert(T, δ), exp_alg)
+end
+
+function _make_time_mpo_site(W::JordanMPOTensor, δ::T, exp_alg) where {T <: Number}
     # Allocate output
     Vₗ = left_virtualspace(W)[1:(end - 1)]
     Vᵣ = right_virtualspace(W)[1:(end - 1)]
     P = physicalspace(W)
-    O = similar(
-        W, TensorKit.similarstoragetype(storagetype(W), promote_type(scalartype(W), typeof(δ))),
-        Vₗ ⊗ P ← P ⊗ Vᵣ
-    )
+    O = similar(W, similarstoragetype(storagetype(W), T), Vₗ ⊗ P ← P ⊗ Vᵣ)
 
     # fill onsite first: treated exactly
     expD = exp!(scale(only(W.D), δ))

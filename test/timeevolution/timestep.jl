@@ -398,4 +398,32 @@ end
     H_inf = InfiniteMPOHamiltonian(PeriodicVector([space(Z_t, 1)]), (1,) => 0.5 * Z_t)
     @test size(H_inf[1], 1) == 2 && size(H_inf[1], 4) == 2
     @test all(isfinite, convert(Array, make_time_mpo(H_inf, dt, WII())[1][1, 1, 1, 1]))
+
+    @testset "precision preservation and real/complex promotion" begin
+        for T in (Float32, ComplexF32, Float64, ComplexF64)
+            g = one(real(T))
+            H_f = transverse_field_ising(T; g, L = 3)
+            H_i = transverse_field_ising(T; g)
+            @test scalartype(H_f) === T
+            @test scalartype(H_i) === T
+            for imag_flag in (false, true)
+                O_f = check_wii_mpo(H_f, dt; imag_flag)
+                @test scalartype(O_f) === complex(T)
+                O_i = make_time_mpo(H_i, dt, WII(); imaginary_evolution = imag_flag)
+                @test scalartype(O_i) === complex(T)
+            end
+        end
+
+        W_f32 = transverse_field_ising(Float32; g = 1.0f0)[1]
+        @test scalartype(W_f32) === Float32
+        exp_alg = MPSKit.Arnoldi()
+        O_r64 = MPSKit._make_time_mpo(W_f32, 0.01, exp_alg)
+        O_r32 = MPSKit._make_time_mpo(W_f32, 0.01f0, exp_alg)
+        O_c64 = MPSKit._make_time_mpo(W_f32, -0.01im, exp_alg)
+        O_c32 = MPSKit._make_time_mpo(W_f32, -0.01f0im, exp_alg)
+        @test scalartype(O_r64) === Float32
+        @test scalartype(O_c64) === ComplexF32
+        @test O_r64 == O_r32
+        @test O_c64 == O_c32
+    end
 end
