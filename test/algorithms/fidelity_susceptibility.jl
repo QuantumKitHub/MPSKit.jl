@@ -41,4 +41,10 @@ using TensorKit: ℙ
         end
         @test issorted(abs.(fin_en .- analytical_susceptibility(λ)))
     end
+
+    H_empty = hamiltonian(2.0)
+    ψ_empty = InfiniteMPS([ℂ^2], [ℂ^8])
+    χ_empty = fidelity_susceptibility(ψ_empty, H_empty, typeof(H_empty)[]; maxiter = 5)
+    @test size(χ_empty) == (0, 0)
+    @test eltype(χ_empty) == ComplexF64
 end
