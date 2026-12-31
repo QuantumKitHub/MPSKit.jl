@@ -309,8 +309,8 @@ function mul_front!(
     for ((f₁, f₂), c) in subblocks(C)
         # fetch A block
         u = first(f₁.uncoupled)
+        TensorKit.hasblock(A, u) || (scale!(c, β); continue)
         a = Ablocks[u]
-        isempty(a) && (scale!(c, β); continue)
 
         # fetch B block
         haskey(Bstructure, (f₁, f₂)) || (scale!(c, β); continue)
@@ -358,8 +358,8 @@ function mul_tail!(
     for ((f₁, f₂), c) in subblocks(C)
         # fetch B block
         u = first(f₂.uncoupled)
+        TensorKit.hasblock(B, u) || (scale!(c, β); continue)
         b = Bblocks[u]
-        isempty(b) && (scale!(c, β); continue)
 
         # fetch A block
         haskey(Astructure, (f₁, f₂)) || (scale!(c, β); continue)

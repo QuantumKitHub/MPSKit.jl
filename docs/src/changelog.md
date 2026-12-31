@@ -29,6 +29,8 @@ When releasing a new version, move the "Unreleased" changes to a new version sec
 
 ### Fixed
 
+- Guard against missing bond sectors in prepared MPO contractions when TensorKit throws a `KeyError` for absent blocks.
+
 ### Performance
 
 - Reduce allocations by reusing scratch space within `Zipup` sweeps and when updating lazy MPO environments in `DMRG` and `DMRG2`.
