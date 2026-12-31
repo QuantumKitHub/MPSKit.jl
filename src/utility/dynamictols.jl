@@ -95,10 +95,8 @@ sweeps; with the default `truncation_factor = 0` the floor is inactive):
 function adapt_solver(
         alg::DynamicTol; iter::Integer = 1, g_global::Real = 0.0, eps_trunc::Real = 0.0, kwargs...
     )
-    tol = clamp(
-        max(alg.truncation_factor * eps_trunc, alg.tol_factor * g_global / sqrt(max(iter, 1))),
-        alg.tol_min, alg.tol_max
-    )
+    raw = max(alg.truncation_factor * eps_trunc, alg.tol_factor * g_global / sqrt(max(iter, 1)))
+    tol = isfinite(raw) ? clamp(raw, alg.tol_min, alg.tol_max) : alg.tol_max
     return _updatetol(alg.alg, tol)
 end
 
@@ -221,13 +219,12 @@ function adapt_solver(
     ) where {T}
     # 1. target tolerance: inexact inner solve depending on outer convergence,
     #    never below the truncation error we already incur.
-    tol = clamp(
-        max(alg.truncation_factor * eps_trunc, alg.tol_factor * g_global), alg.tol_min, alg.tol_max
-    )
+    raw = max(alg.truncation_factor * eps_trunc, alg.tol_factor * g_global)
+    tol = isfinite(raw) ? clamp(raw, alg.tol_min, alg.tol_max) : alg.tol_max
 
-    # the measured decay rate must be a genuine contraction in (0, 1); a non-positive or ≥ 1
-    # rate signals an uninitialized or hard/stalling bond → fall back to the largest budget.
-    ρ = clamp(decay_rate, 0.0, 1.0)
+    # the measured decay rate must be a genuine contraction in (0, 1); a non-positive or NaN
+    # rate maps to ρ = 0 (smallest budget), while ρ ≥ 1 signals stalling (largest budget).
+    ρ = isfinite(decay_rate) ? clamp(decay_rate, 0.0, 1.0) : 0.0
     if !(0 < ρ < 1)
         krylovdim = iszero(ρ) ? alg.krylovdim_min : alg.krylovdim_max
         maxiter = iszero(ρ) ? alg.iter_min : alg.iter_max
@@ -236,8 +233,9 @@ function adapt_solver(
 
     # 2. predicted matvecs from the *measured* decay and local convergence
     #    estimate through Lanczos bounds: going from g_local to tol in factors of ρ
-    R = max(g_local, alg.tol_min) / tol
-    nmatvecs = round(Int, log(R) / log(inv(ρ)))
+    gl = isfinite(g_local) ? g_local : alg.tol_max
+    R = max(gl, alg.tol_min) / tol
+    nmatvecs = (isfinite(R) && R > 0) ? round(Int, log(R) / log(inv(ρ))) : alg.krylovdim_min
 
     # 3. krylovdim and maxiter from matvec budget:
     #    prioritize krylovdim and compensate with maxiter

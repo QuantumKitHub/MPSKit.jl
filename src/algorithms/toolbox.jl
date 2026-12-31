@@ -63,6 +63,13 @@ Concretely, this is the overlap of the current state with the single-site deriva
   environments, if they hold them. Preparing costs more than one unprepared application, but an
   effective Hamiltonian at `pos` built afterwards reuses the halves that are still current.
 """
+function _galerkin_complement_norm(v, al)
+    n = norm(v)
+    iszero(n) && return zero(n)
+    scale!(v, inv(n))
+    return norm(project_complement!(v, al))
+end
+
 function calc_galerkin(
         pos::Int, below, operator, above, envs; prepare::Bool = false,
         backend::AbstractBackend = DefaultBackend(), allocator = DefaultAllocator()
@@ -72,8 +79,7 @@ function calc_galerkin(
     else
         AC_projection(pos, below, operator, above, envs; backend, allocator)
     end
-    normalize!(AC´)
-    return norm(project_complement!(AC´, below.AL[pos]))
+    return _galerkin_complement_norm(AC´, below.AL[pos])
 end
 function calc_galerkin(pos::CartesianIndex{2}, below, operator, above, envs; kwargs...)
     row, col = Tuple(pos)
