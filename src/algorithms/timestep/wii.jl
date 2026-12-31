@@ -69,43 +69,44 @@ function _make_time_mpo_site(W::JordanMPOTensor, δ::T, exp_alg) where {T <: Num
     expD = exp!(scale(only(W.D), δ))
     O[1, 1, 1, 1] = insertrightunit(insertleftunit(expD, 1), 3)
 
-    # remaining entries: solve coupled (A, B, C, D) blocks first, then any uncoupled A, B, or C
+    # remaining entries: solve coupled (A, B, C, D) blocks first, then any remaining A, B, or C
     D = W[1, 1, 1, end]
     α, β = _split_sqrt(δ)
     rows = 2:(size(W, 1) - 1)
     cols = 2:(size(W, 4) - 1)
-    has_B = false
-    has_C = false
+    Cs = [W[1, 1, 1, k] for k in cols]
+    c_nzs = [!iszero(C) for C in Cs]
+    b_done = falses(length(rows))
+    c_done = falses(length(cols))
 
-    for j in rows
+    for (ij, j) in enumerate(rows)
         B = W[j, 1, 1, end]
         b_nz = !iszero(B)
-        has_B |= b_nz
-        for k in cols
+        for (ik, k) in enumerate(cols)
             A = W[j, 1, 1, k]
-            C = W[1, 1, 1, k]
-            c_nz = !iszero(C)
-            has_C |= c_nz
-            if b_nz && c_nz
-                O[j, 1, 1, k], O[j, 1, 1, 1], O[1, 1, 1, k], _ =
-                    wii_solve_block!(W, A, B, C, D, δ, α, β, exp_alg)
+            if b_nz && c_nzs[ik]
+                yᴬ, yᴮ, yᶜ, _, converged =
+                    wii_solve_block!(W, A, B, Cs[ik], D, δ, α, β, exp_alg)
+                O[j, 1, 1, k] = yᴬ
+                if !b_done[ij]
+                    O[j, 1, 1, 1] = yᴮ
+                    b_done[ij] = converged
+                end
+                if !c_done[ik]
+                    O[1, 1, 1, k] = yᶜ
+                    c_done[ik] = converged
+                end
             elseif !iszero(A)
                 O[j, 1, 1, k], _ = wii_solve_single!(W, A, D, δ, one(T), exp_alg)
             end
         end
-    end
-    if !has_C
-        for j in rows
-            B = W[j, 1, 1, end]
-            iszero(B) && continue
+        if b_nz && !b_done[ij]
             O[j, 1, 1, 1], _ = wii_solve_single!(W, B, D, δ, β, exp_alg)
         end
     end
-    if !has_B
-        for k in cols
-            C = W[1, 1, 1, k]
-            iszero(C) && continue
-            O[1, 1, 1, k], _ = wii_solve_single!(W, C, D, δ, α, exp_alg)
+    for (ik, k) in enumerate(cols)
+        if c_nzs[ik] && !c_done[ik]
+            O[1, 1, 1, k], _ = wii_solve_single!(W, Cs[ik], D, δ, α, exp_alg)
         end
     end
 
@@ -118,8 +119,9 @@ function wii_solve_block!(
     init = (zero(A), zero(B), zero(C), isometry(storagetype(D), space(D)))
     op = WIIStep(A, B, C, D, δ, α, β)
     (yᴬ, yᴮ, yᶜ, yᴰ), convhist = exponentiate(op, one(real(scalartype(W))), init, exp_alg)
-    convhist.converged == 0 && @warn "failed to exponentiate $(convhist.normres)"
-    return yᴬ, yᴮ, yᶜ, yᴰ
+    converged = convhist.converged > 0
+    converged || @warn "failed to exponentiate $(convhist.normres)"
+    return yᴬ, yᴮ, yᶜ, yᴰ, converged
 end
 
 function wii_solve_single!(

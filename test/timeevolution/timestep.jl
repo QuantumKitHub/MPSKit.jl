@@ -415,17 +415,32 @@ end
                 if T <: Real && imag_flag
                     O_fc = make_time_mpo(complex(H_f), dt, WII(); imaginary_evolution = true)
                     @test convert(TensorMap, O_f) ≈ convert(TensorMap, O_fc) atol = 100 * eps(T)
+                    ψ_i = InfiniteMPS(fill(physicalspace(H_i, 1), 1), [ℂ^2])
+                    O_ic = make_time_mpo(complex(H_i), dt, WII(); imaginary_evolution = true)
+                    @test expectation_value(ψ_i, O_i) ≈ expectation_value(ψ_i, O_ic) atol = 100 * eps(T)
+                end
+            end
+            if T <: Real
+                for dt_sign in (-0.01, 0.0)
+                    O_pos = check_wii_mpo(H_f, dt_sign; imag_flag = true)
+                    @test scalartype(O_pos) === T
+                    @test convert(TensorMap, O_pos) ≈
+                        convert(TensorMap, make_time_mpo(complex(H_f), dt_sign, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
                 end
             end
         end
 
-        # Real arithmetic imaginary-time WII on D_w == 2 dimer cuts and uncoupled A channels
+        # Real arithmetic imaginary-time WII on D_w == 2 (with D != 0), uncoupled A, and multi-channel sites
         for T in (Float32, Float64)
             X_r = S_x(T, Trivial; spin = 1 // 2) * 2
             ZZ_r = S_z_S_z(T, Trivial; spin = 1 // 2) * 4
+            XX_r = (S_x(T, Trivial; spin = 1 // 2) * 2) ⊗ (S_x(T, Trivial; spin = 1 // 2) * 2)
             P_r = space(X_r, 1)
             H_dimer_r = changebonds(
-                FiniteMPOHamiltonian(fill(P_r, 4), (1, 2) => -ZZ_r, (3, 4) => -ZZ_r),
+                FiniteMPOHamiltonian(
+                    fill(P_r, 4), (1,) => -T(0.4) * X_r, (3,) => -T(0.4) * X_r,
+                    (1, 2) => -ZZ_r, (3, 4) => -ZZ_r
+                ),
                 SvdCut(; trunc = trunctol(; atol = 10 * eps(T)))
             )
             @test size(H_dimer_r[2], 4) == 2
@@ -434,14 +449,15 @@ end
             @test convert(TensorMap, O_dimer_r) ≈
                 convert(TensorMap, make_time_mpo(complex(H_dimer_r), dt, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
 
-            H_lr_r = FiniteMPOHamiltonian(
+            H_mc_r = FiniteMPOHamiltonian(
                 fill(P_r, 4), (1,) => -X_r, (2,) => -X_r, (3,) => -X_r, (4,) => -X_r,
-                (1, 2) => -ZZ_r, (2, 3) => -ZZ_r, (3, 4) => -ZZ_r, (1, 4) => -T(0.3) * ZZ_r
+                (1, 2) => -ZZ_r, (2, 3) => -ZZ_r, (3, 4) => -ZZ_r,
+                (1, 3) => -T(0.3) * XX_r, (2, 4) => -T(0.3) * XX_r
             )
-            O_lr_r = check_wii_mpo(H_lr_r, dt; imag_flag = true)
-            @test scalartype(O_lr_r) === T
-            @test convert(TensorMap, O_lr_r) ≈
-                convert(TensorMap, make_time_mpo(complex(H_lr_r), dt, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
+            O_mc_r = check_wii_mpo(H_mc_r, dt; imag_flag = true)
+            @test scalartype(O_mc_r) === T
+            @test convert(TensorMap, O_mc_r) ≈
+                convert(TensorMap, make_time_mpo(complex(H_mc_r), dt, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
         end
 
         W_f32 = transverse_field_ising(Float32; g = 1.0f0)[1]
