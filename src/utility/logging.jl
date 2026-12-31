@@ -64,7 +64,7 @@ isapproxreal(x::Number) = isreal(x) || isapprox(imag(x), 0; atol = eps(abs(x))^(
 warnapproxreal(x::Number) = isapproxreal(x) || @warn "Objective has imaginary part: $x"
 
 function loginit!(
-        log::IterLog, error::Float64, objective::Union{Nothing, Number} = nothing
+        log::IterLog, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = 0
     log.error = error
@@ -77,7 +77,7 @@ function loginit!(
 end
 
 function logiter!(
-        log::IterLog, iter::Int, error::Float64, objective::Union{Nothing, Number} = nothing
+        log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
     log.error = error
@@ -91,7 +91,7 @@ function logiter!(
 end
 
 function logfinish!(
-        log::IterLog, iter::Int, error::Float64, objective::Union{Nothing, Number} = nothing
+        log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
     log.error = error
@@ -105,7 +105,7 @@ function logfinish!(
 end
 
 function logcancel!(
-        log::IterLog, iter::Int, error::Float64, objective::Union{Nothing, Number} = nothing
+        log::IterLog, iter::Int, error::Real, objective::Union{Nothing, Number} = nothing
     )
     log.iter = iter
     log.error = error
