@@ -7,7 +7,8 @@ function approximate!(
     log = IterLog(alg)
     ϵ_truncs = alg isa IDMRG2 ?
         PeriodicMatrix(zeros(real(scalartype(ψ)), length(ψ), width(ψ))) : nothing
-    state = IDMRGState(ψ, toapprox, envs, 0, 2 * alg.tol, ϵ_truncs, nothing, NoTimerOutput(), allocator)
+    ϵ₀ = real(scalartype(ψ))(2 * alg.tol)
+    state = IDMRGState(ψ, toapprox, envs, 0, ϵ₀, ϵ_truncs, nothing, NoTimerOutput(), allocator)
     it = IterativeSolver(alg, state)
 
     with_verbosity(; alg.verbosity) do
@@ -46,7 +47,7 @@ function Base.iterate(it::IterativeSolver{<:Union{IDMRG, IDMRG2}}, state::IDMRGS
     state = sweep!(it, state, Val(:right), iter)
     state = sweep!(it, state, Val(:left), iter)
     ϵ = bond_change(C_current, state.mps.C[:, 0])
-    it.state = setproperties(state; iter, ϵ)
+    it.state = setproperties(state; iter, ϵ = oftype(state.ϵ, ϵ))
     return (it.state.mps, it.state.envs, it.state.ϵ), it.state
 end
 
