@@ -400,11 +400,11 @@ halfstorage(envs::FiniteEnvironments, ::Val{1}) = envs.halves.AC
 halfstorage(envs::FiniteEnvironments, ::Val{2}) = envs.halves.AC2
 
 # The types of the halves are those of the environments of the prepared operator.
-function halftypes(::Val{1}, ::Type{G}, ::Type{W}) where {G, W}
+Base.@assume_effects :foldable function halftypes(::Val{1}, ::Type{G}, ::Type{W}) where {G, W}
     P = prepared_operator_type(MPO_AC_Hamiltonian{G, W, G, DefaultBackend, DefaultAllocator})
     return fieldtype(P, :leftenv), fieldtype(P, :rightenv)
 end
-function halftypes(::Val{2}, ::Type{G}, ::Type{W}) where {G, W}
+Base.@assume_effects :foldable function halftypes(::Val{2}, ::Type{G}, ::Type{W}) where {G, W}
     P = prepared_operator_type(MPO_AC2_Hamiltonian{G, W, W, G, DefaultBackend, DefaultAllocator})
     return fieldtype(P, :leftenv), fieldtype(P, :rightenv)
 end
@@ -412,8 +412,10 @@ end
 function environment_halves(O::Union{FiniteMPO, InfiniteMPO}, ::Type{G}, N) where {G}
     W = eltype(O)
     (G <: MPSTensor && W <: MPOTensor && isconcretetype(W)) || return nothing
-    AC = PreparedHalves{halftypes(Val(1), G, W)..., G}(N)
-    AC2 = PreparedHalves{halftypes(Val(2), G, W)..., G}(N)
+    L1, R1 = halftypes(Val(1), G, W)
+    L2, R2 = halftypes(Val(2), G, W)
+    AC = PreparedHalves{L1, R1, G}(N)
+    AC2 = PreparedHalves{L2, R2, G}(N)
     return (; AC, AC2)
 end
 

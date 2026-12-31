@@ -547,13 +547,13 @@ struct JordanHalf{H, C <: AbstractTensorMap}
     end
 end
 
-function jordan_halftypes(::Val{1}, ::Type{G}, ::Type{W}) where {G, W}
+Base.@assume_effects :foldable function jordan_halftypes(::Val{1}, ::Type{G}, ::Type{W}) where {G, W}
     O1, O2, _ = _jordan_types(G)
     H = JordanMPO_AC_Hamiltonian{O1, O2, Missing, DefaultBackend, DefaultAllocator}
     L, R = halftypes(Val(1), G, W)
     return JordanHalf{H, L}, JordanHalf{H, R}
 end
-function jordan_halftypes(::Val{2}, ::Type{G}, ::Type{W}) where {G, W}
+Base.@assume_effects :foldable function jordan_halftypes(::Val{2}, ::Type{G}, ::Type{W}) where {G, W}
     O1, O2, O3 = _jordan_types(G)
     H = JordanMPO_AC2_Hamiltonian{O1, O2, O3, Missing, DefaultBackend, DefaultAllocator}
     L, R = halftypes(Val(2), G, W)
@@ -563,8 +563,10 @@ end
 function environment_halves(O::MPOHamiltonian, ::Type{G}, N) where {G}
     W = eltype(O)
     (G <: MPSTensor && isconcretetype(W)) || return nothing
-    AC = PreparedHalves{jordan_halftypes(Val(1), G, W)..., G}(N)
-    AC2 = PreparedHalves{jordan_halftypes(Val(2), G, W)..., G}(N)
+    L1, R1 = jordan_halftypes(Val(1), G, W)
+    L2, R2 = jordan_halftypes(Val(2), G, W)
+    AC = PreparedHalves{L1, R1, G}(N)
+    AC2 = PreparedHalves{L2, R2, G}(N)
     pairs = fill!(Vector{Union{Nothing, jordan_pair_type(W, storagetype(G))}}(undef, max(N - 1, 0)), nothing)
     return (; AC, AC2, pairs)
 end
