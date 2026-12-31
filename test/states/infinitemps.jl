@@ -10,7 +10,7 @@ using MPSKit
 using MPSKit: GeometryStyle, InfiniteChainStyle, TransferMatrix
 using TensorKit
 using TensorKit: ℙ
-using Adapt
+using Adapt, Random
 
 @testset "InfiniteMPS ($(sectortype(D)), $elt)" for (D, d, elt) in MPS_TEST_SPACES
     tol = Float64(eps(real(elt)) * 100)
@@ -135,4 +135,24 @@ end
     @test mps1.AR[1] !== mps2.AR[1]
     @test mps1.AC[1] !== mps2.AC[1]
     @test mps1.C[1] !== mps2.C[1]
+end
+
+@testset "Float32 gaugefix default tol floor" begin
+    @test MPSKit._clamp_tolgauge(MPSKit.Defaults.tolgauge, ComplexF64) === MPSKit.Defaults.tolgauge
+    @test MPSKit._clamp_tolgauge(MPSKit.Defaults.tolgauge, Float64) === MPSKit.Defaults.tolgauge
+    @test MPSKit._clamp_tolgauge(MPSKit.Defaults.tolgauge, ComplexF32) ≈ 100 * eps(Float32)
+    @test MPSKit._clamp_tolgauge(1.0e-8, ComplexF32) === 1.0e-8
+    @test MPSKit._clamp_tolgauge(1.0e-12, ComplexF32) === 1.0e-12
+
+    rng = Random.Xoshiro(0)
+    A32 = [randn(rng, ComplexF32, ℂ^16 ⊗ ℂ^2 ← ℂ^16)]
+    AL = similar.(A32)
+    CL = PeriodicVector([randn(rng, ComplexF32, ℂ^16 ← ℂ^16)])
+    @test_logs MPSKit.uniform_leftorth!((AL, CL), A32, CL[1], MPSKit.LeftCanonical(; verbosity = 1))
+    @test AL[1]' * AL[1] ≈ id(domain(AL[1])) atol = 1.0e-4
+
+    AR = similar.(A32)
+    CR = PeriodicVector([randn(rng, ComplexF32, ℂ^16 ← ℂ^16)])
+    @test_logs MPSKit.uniform_rightorth!((AR, CR), A32, CR[1], MPSKit.RightCanonical(; verbosity = 1))
+    @test TransferMatrix(AR[1], AR[1]) * id(domain(AR[1])) ≈ id(space(AR[1], 1)) atol = 1.0e-4
 end

@@ -9,6 +9,7 @@ using Test, TestExtras
 using MPSKit
 using TensorKit
 using TensorKit: ℙ
+using Random
 
 pspaces = PSPACES_TRIPLE
 vspaces = VSPACES_TRIPLE
@@ -100,4 +101,27 @@ end
         G = TensorMap(G) / dim(physicalspace(W))
         @test G ≈ id(codomain(G))
     end
+end
+
+@testset "Float32 InfiniteMPOHamiltonian canonicalization default tol floor" begin
+    @test MPSKit._clamp_tolgauge(MPSKit.Defaults.tolgauge, ComplexF64; factor = 300) === MPSKit.Defaults.tolgauge
+    @test MPSKit._clamp_tolgauge(MPSKit.Defaults.tolgauge, ComplexF32; factor = 300) ≈ 300 * eps(Float32)
+    @test MPSKit._clamp_tolgauge(1.0e-8, ComplexF32; factor = 300) === 1.0e-8
+
+    X32 = TensorMap(ComplexF32[0 1; 1 0], ℂ^2 ← ℂ^2)
+    Z32 = TensorMap(ComplexF32[1 0; 0 -1], ℂ^2 ← ℂ^2)
+    terms = Any[(1,) => Z32]
+    for d in 1:15
+        push!(terms, (1, 1 + d) => (1.0f0 / d^2) * (Z32 ⊗ Z32))
+        push!(terms, (1, 1 + d) => (0.5f0 / d^2) * (X32 ⊗ X32))
+    end
+    H32 = InfiniteMPOHamiltonian(fill(ℂ^2, 1), terms...)
+    Random.seed!(0)
+    ψ32 = InfiniteMPS(rand, ComplexF32, [ℂ^2], [ℂ^4])
+    E32 = expectation_value(ψ32, H32)
+
+    HL32, = @test_logs MPSKit.left_canonicalize!(copy(H32); verbosity = 1)
+    @test expectation_value(ψ32, HL32) ≈ E32 atol = 1.0e-4
+    HR32, = @test_logs MPSKit.right_canonicalize!(copy(H32); verbosity = 1)
+    @test expectation_value(ψ32, HR32) ≈ E32 atol = 1.0e-4
 end
