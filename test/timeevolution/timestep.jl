@@ -407,18 +407,48 @@ end
             @test scalartype(H_f) === T
             @test scalartype(H_i) === T
             for imag_flag in (false, true)
+                expected_T = imag_flag ? T : complex(T)
                 O_f = check_wii_mpo(H_f, dt; imag_flag)
-                @test scalartype(O_f) === complex(T)
+                @test scalartype(O_f) === expected_T
                 O_i = make_time_mpo(H_i, dt, WII(); imaginary_evolution = imag_flag)
-                @test scalartype(O_i) === complex(T)
+                @test scalartype(O_i) === expected_T
+                if T <: Real && imag_flag
+                    O_fc = make_time_mpo(complex(H_f), dt, WII(); imaginary_evolution = true)
+                    @test convert(TensorMap, O_f) ≈ convert(TensorMap, O_fc) atol = 100 * eps(T)
+                end
             end
+        end
+
+        # Real arithmetic imaginary-time WII on D_w == 2 dimer cuts and uncoupled A channels
+        for T in (Float32, Float64)
+            X_r = S_x(T, Trivial; spin = 1 // 2) * 2
+            ZZ_r = S_z_S_z(T, Trivial; spin = 1 // 2) * 4
+            P_r = space(X_r, 1)
+            H_dimer_r = changebonds(
+                FiniteMPOHamiltonian(fill(P_r, 4), (1, 2) => -ZZ_r, (3, 4) => -ZZ_r),
+                SvdCut(; trunc = trunctol(; atol = 10 * eps(T)))
+            )
+            @test size(H_dimer_r[2], 4) == 2
+            O_dimer_r = check_wii_mpo(H_dimer_r, dt; imag_flag = true)
+            @test scalartype(O_dimer_r) === T
+            @test convert(TensorMap, O_dimer_r) ≈
+                convert(TensorMap, make_time_mpo(complex(H_dimer_r), dt, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
+
+            H_lr_r = FiniteMPOHamiltonian(
+                fill(P_r, 4), (1,) => -X_r, (2,) => -X_r, (3,) => -X_r, (4,) => -X_r,
+                (1, 2) => -ZZ_r, (2, 3) => -ZZ_r, (3, 4) => -ZZ_r, (1, 4) => -T(0.3) * ZZ_r
+            )
+            O_lr_r = check_wii_mpo(H_lr_r, dt; imag_flag = true)
+            @test scalartype(O_lr_r) === T
+            @test convert(TensorMap, O_lr_r) ≈
+                convert(TensorMap, make_time_mpo(complex(H_lr_r), dt, WII(); imaginary_evolution = true)) atol = 100 * eps(T)
         end
 
         W_f32 = transverse_field_ising(Float32; g = 1.0f0)[1]
         @test scalartype(W_f32) === Float32
         exp_alg = MPSKit.Arnoldi()
-        O_r64 = MPSKit._make_time_mpo(W_f32, 0.01, exp_alg)
-        O_r32 = MPSKit._make_time_mpo(W_f32, 0.01f0, exp_alg)
+        O_r64 = MPSKit._make_time_mpo(W_f32, -0.01, exp_alg)
+        O_r32 = MPSKit._make_time_mpo(W_f32, -0.01f0, exp_alg)
         O_c64 = MPSKit._make_time_mpo(W_f32, -0.01im, exp_alg)
         O_c32 = MPSKit._make_time_mpo(W_f32, -0.01f0im, exp_alg)
         @test scalartype(O_r64) === Float32
