@@ -117,6 +117,34 @@ end
         @test left_virtualspace(mpo) == right_virtualspace(mpo) == fill(SumSpace(ℂ^1), 3)
         @test convert(TensorMap, mpo) ≈ O
     end
+
+    @testset "finite: Jordan MPO" begin
+        # the identity levels (first and last) must survive, even where they look unused
+        V₁ = SumSpace(ℂ^1)
+        V₂ = SumSpace(fill(ℂ^1, 4)...)
+        Ws = [
+            JordanMPOTensor{T}(undef, V₁ ⊗ P ← P ⊗ V₂),
+            JordanMPOTensor{T}(undef, V₂ ⊗ P ← P ⊗ V₂),
+            JordanMPOTensor{T}(undef, V₂ ⊗ P ← P ⊗ V₁),
+        ]
+        Ws[1][1, 1, 1, 2] = randmpotensor() # start level 2 on site 1 and finish on site 2
+        Ws[1][1, 1, 1, 3] = randmpotensor() # start level 3 on site 1 but never finish -> removed
+        Ws[2][1, 1, 1, 2] = randmpotensor()
+        Ws[2][2, 1, 1, 4] = randmpotensor()
+        Ws[3][2, 1, 1, 1] = randmpotensor()
+        Ws[3][3, 1, 1, 1] = randmpotensor() # finish level 3 on site 3 but never start -> removed
+
+        H = FiniteMPOHamiltonian(Ws)
+        O = convert(TensorMap, H)
+        @test remove_orphans!(H) === H
+
+        @test dim.(left_virtualspace(H)) == [1, 3, 3]
+        @test all(W -> W isa JordanMPOTensor, parent(H))
+        # identities are still stored as scalars
+        @test haskey(H[2].scalars, CartesianIndex(1, 1, 1, 1))
+        @test haskey(H[2].scalars, CartesianIndex(3, 1, 1, 3))
+        @test convert(TensorMap, H) ≈ O
+    end
 end
 
 @testset "swap" begin

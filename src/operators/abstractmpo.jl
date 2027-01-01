@@ -43,27 +43,27 @@ end
 # -----------------
 remove_orphans!(mpo::AbstractMPO; tol = eps(real(scalartype(mpo)))^(3 / 4)) = mpo
 function remove_orphans!(mpo::SparseMPO; tol = eps(real(scalartype(mpo)))^(3 / 4))
+    return _remove_orphans!(mpo, tol)
+end
+
+# shared by `SparseMPO` and `FiniteMPOHamiltonian`
+# implement `droptol!`, `_usedlevels` and `_slice` for respective tensors
+function _remove_orphans!(mpo::AbstractMPO, tol)
     droptol!.(mpo, tol)
 
     if isfinite(mpo)
-        # Forward sweep
-        # col j on site i empty -> remove row j on site i + 1
+        # forward sweep: column j of site i unused -> drop level j between sites i and i + 1
         for i in 1:(length(mpo) - 1)
-            mask = filter(1:size(mpo[i], 4)) do j
-                return j ∈ getindex.(nonzero_keys(mpo[i]), 4)
-            end
-            mpo[i] = mpo[i][:, :, :, mask]
-            mpo[i + 1] = mpo[i + 1][mask, :, :, :]
+            keep = _usedlevels(mpo[i], 4)
+            mpo[i] = _slice(mpo[i], 1:size(mpo[i], 1), keep)
+            mpo[i + 1] = _slice(mpo[i + 1], keep, 1:size(mpo[i + 1], 4))
         end
 
-        # Backward sweep
-        # row j on site i empty -> remove col j on site i - 1
+        # backward sweep: row j of site i unused -> drop level j between sites i - 1 and i
         for i in length(mpo):-1:2
-            mask = filter(1:size(mpo[i], 1)) do j
-                return j ∈ getindex.(nonzero_keys(mpo[i]), 1)
-            end
-            mpo[i] = mpo[i][mask, :, :, :]
-            mpo[i - 1] = mpo[i - 1][:, :, :, mask]
+            keep = _usedlevels(mpo[i], 1)
+            mpo[i] = _slice(mpo[i], keep, 1:size(mpo[i], 4))
+            mpo[i - 1] = _slice(mpo[i - 1], 1:size(mpo[i - 1], 1), keep)
         end
     else
         # drop dead starts/ends
@@ -71,20 +71,29 @@ function remove_orphans!(mpo::SparseMPO; tol = eps(real(scalartype(mpo)))^(3 / 4
         while changed
             changed = false
             for i in 1:length(mpo)
-                # slice empty columns on right or empty rows on left
-                mask = filter(1:size(mpo[i], 4)) do j
-                    return j ∈ getindex.(nonzero_keys(mpo[i]), 4) &&
-                        j ∈ getindex.(nonzero_keys(mpo[i + 1]), 1)
-                end
-                changed |= length(mask) != size(mpo[i], 4)
-                mpo[i] = mpo[i][:, :, :, mask]
-                mpo[i + 1] = mpo[i + 1][mask, :, :, :]
+                # column j of site i or row j of site i + 1 unused -> drop level j between them
+                keep = intersect(_usedlevels(mpo[i], 4), _usedlevels(mpo[i + 1], 1))
+                changed |= length(keep) != size(mpo[i], 4)
+                mpo[i] = _slice(mpo[i], 1:size(mpo[i], 1), keep)
+                mpo[i + 1] = _slice(mpo[i + 1], keep, 1:size(mpo[i + 1], 4))
             end
         end
     end
 
     return mpo
 end
+
+# levels used along `dim`
+function _usedlevels(W::SparseBlockTensorMap, dim::Int)
+    used = falses(size(W, dim))
+    for I in nonzero_keys(W)
+        used[I[dim]] = true
+    end
+    return findall(used)
+end
+
+# `W` restricted to the virtual levels `rows` and `cols`
+_slice(W::SparseBlockTensorMap, rows, cols) = W[rows, :, :, cols]
 
 # Linear Algebra
 # --------------
